@@ -16,7 +16,7 @@ import fnmatch
 from dataclasses import dataclass
 from pathlib import Path
 
-from repoport.config import Settings
+from repoport.project.config import Settings
 
 _WILDCARD_CHARS = ("*", "?", "[")
 

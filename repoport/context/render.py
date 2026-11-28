@@ -30,12 +30,13 @@
 - ограда длиннее любой последовательности обратных кавычек в файле, поэтому
   строка, равная ограде, внутри содержимого встретиться не может.
 
-Изменения формата должны сопровождаться изменениями в ``restore.py``.
+Изменения формата должны сопровождаться изменениями в ``context.parser``.
 """
 
 from __future__ import annotations
 
-from repoport.collector import CollectedFile, ProjectSnapshot, TreeNode
+from repoport import PROJECT_NAME
+from repoport.project.collector import CollectedFile, ProjectSnapshot, TreeNode
 
 TREE_HEADER_PREFIX = "## Project tree "
 FILES_HEADER = "## File contents:"
@@ -43,7 +44,7 @@ FILE_HEADER_PREFIX = "### "
 TREE_FENCE_OPEN = "```text"
 TREE_FENCE_CLOSE = "```"
 
-META_PREFIX = "<!-- repoport: "
+META_PREFIX = f"<!-- {PROJECT_NAME}: "
 META_SUFFIX = " -->"
 
 #: Пометка в строке открывающей ограды: файл не заканчивается переводом строки.
@@ -141,7 +142,7 @@ def render_file_section(root_name: str, file: CollectedFile) -> str:
     Формирует секцию с содержимым одного файла.
 
     Содержимое выводится как есть, без обрезки. Формат описан в docstring
-    модуля и должен совпадать с разбором в ``restore.py``.
+    модуля и должен совпадать с разбором в ``context.parser``.
 
     Args:
         root_name: имя корневого каталога проекта.

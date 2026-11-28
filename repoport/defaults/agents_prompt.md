@@ -46,18 +46,18 @@ These Python-specific requirements do not apply to other programming languages.
 - Do not modify tests merely to conceal regressions or make checks pass without addressing the underlying issue.
 - Do not fix unrelated pre-existing failures unless asked; report them separately.
 
-## Masked Values and RepoPort
+## Masked Values and {{PROJECT_TITLE}}
 
-The project may have been restored using RepoPort and may contain placeholders such as `__MASK_URL_NN__`, `__MASK_EMAIL_NN__`, `__MASK_SECRET_NN__`, `__MASK_TOKEN_NN__`, `__MASK_TERM_NN__`, `__MASK_PERSON_NN__`, or `__MASK_LITERAL_NN__` directly in source files or configuration.
+The project may have been restored using {{PROJECT_TITLE}} and may contain placeholders such as `__MASK_URL_NN__`, `__MASK_EMAIL_NN__`, `__MASK_SECRET_NN__`, `__MASK_TOKEN_NN__`, `__MASK_TERM_NN__`, `__MASK_PERSON_NN__`, or `__MASK_LITERAL_NN__` directly in source files or configuration.
 
 - Treat placeholders as opaque values of their indicated types.
 - Never guess, reconstruct, disclose, or substitute their original values.
 - Preserve placeholders exactly as they appear, including spelling, type, numbering, and formatting. Do not rename, renumber, normalize, or replace them.
 - Do not remove or alter placeholders unless explicitly instructed, and only when the operation can be performed without exposing or reconstructing their original values.
-- Do not inspect `.repoport/mask_map.json` unless the user explicitly authorizes a local operation that requires it.
-- Never request the contents of `.repoport/mask_map.json` in chat or print, copy, disclose, transmit, or include its contents or original values in responses, generated contexts, logs, commands, external tools, commits, or other outputs.
-- Do not manually edit `.repoport/mask_map.json` or attempt to retrieve original values from external sources.
-- Do not commit `.repoport/` or otherwise expose the local RepoPort state.
-- If original values are required, ask the user to fill the local map and run `repoport -a` themselves instead of exposing the values to the agent.
+- Do not inspect `{{CONFIG_DIR_NAME}}/mask_map.json` unless the user explicitly authorizes a local operation that requires it.
+- Never request the contents of `{{CONFIG_DIR_NAME}}/mask_map.json` in chat or print, copy, disclose, transmit, or include its contents or original values in responses, generated contexts, logs, commands, external tools, commits, or other outputs.
+- Do not manually edit `{{CONFIG_DIR_NAME}}/mask_map.json` or attempt to retrieve original values from external sources.
+- Do not commit `{{CONFIG_DIR_NAME}}/` or otherwise expose the local {{PROJECT_TITLE}} state.
+- If original values are required, ask the user to fill the local map and run `{{PROJECT_NAME}} -a` themselves instead of exposing the values to the agent.
 - If unfilled placeholders interfere with implementation, execution, tests, or validation, report the limitation instead of inventing values.
 - Avoid unnecessarily exposing placeholder-containing project data in logs, reports, or external services.

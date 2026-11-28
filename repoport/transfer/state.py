@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from repoport.config import get_config_dir
+from repoport.project.config import get_config_dir
 
 STATE_FORMAT_VERSION = 1
 

@@ -47,9 +47,10 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from repoport.context.parser import ParsedContext
 from repoport.masking.mask_map import PLACEHOLDER_RE, MaskMap
-from repoport.restore import ParsedContext, safe_target
-from repoport.state import Snapshot, get_conflicts_dir, sha256_bytes, sha256_text
+from repoport.transfer.paths import safe_target
+from repoport.transfer.state import Snapshot, get_conflicts_dir, sha256_bytes, sha256_text
 
 
 @dataclass

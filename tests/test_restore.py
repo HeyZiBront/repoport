@@ -9,15 +9,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from repoport.collector import CollectedFile, ProjectSnapshot, TreeNode  # noqa: E402
-from repoport.render_md import render_markdown  # noqa: E402
-from repoport.restore import (  # noqa: E402
-    DestinationNotEmptyError,
-    UnsafePathError,
-    parse_context,
-    restore_project,
-    safe_target,
-)
+from repoport.context.parser import parse_context  # noqa: E402
+from repoport.context.render import render_markdown  # noqa: E402
+from repoport.project.collector import CollectedFile, ProjectSnapshot, TreeNode  # noqa: E402
+from repoport.transfer.paths import UnsafePathError, safe_target  # noqa: E402
+from repoport.transfer.restore import DestinationNotEmptyError, restore_project  # noqa: E402
 
 
 class RestoreTest(unittest.TestCase):

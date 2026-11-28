@@ -10,8 +10,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from repoport.config import ConfigError, GLOBAL_CONFIG_DIR_ENV, load_settings  # noqa: E402
-from repoport.ignores import FileFilter  # noqa: E402
+from repoport import CONFIG_DIR_NAME  # noqa: E402
+from repoport.project.config import ConfigError, GLOBAL_CONFIG_DIR_ENV, load_settings  # noqa: E402
+from repoport.project.ignores import FileFilter  # noqa: E402
 
 
 class SettingsTest(unittest.TestCase):
@@ -20,7 +21,7 @@ class SettingsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
         self.project = self.tmp / "project"
-        (self.project / ".repoport").mkdir(parents=True)
+        (self.project / CONFIG_DIR_NAME).mkdir(parents=True)
         self.old_env = os.environ.get(GLOBAL_CONFIG_DIR_ENV)
         os.environ[GLOBAL_CONFIG_DIR_ENV] = str(self.tmp / "global")
 
@@ -43,7 +44,7 @@ class SettingsTest(unittest.TestCase):
             '[mask]\nterms = ["~Company"]\n',
         )
         self.write(
-            self.project / ".repoport" / "config.toml",
+            self.project / CONFIG_DIR_NAME / "config.toml",
             '[include]\nextensions = [".py", "!.ini"]\n[ignore]\nrules = ["local-dir"]\n',
         )
 
@@ -56,7 +57,7 @@ class SettingsTest(unittest.TestCase):
 
     def test_invalid_flag_is_rejected(self) -> None:
         self.write(
-            self.project / ".repoport" / "config.toml",
+            self.project / CONFIG_DIR_NAME / "config.toml",
             '[mask]\nenabled = "yes"\n',
         )
         with self.assertRaises(ConfigError):

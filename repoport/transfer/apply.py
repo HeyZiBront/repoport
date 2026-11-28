@@ -27,8 +27,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from repoport.collector import collect_project
-from repoport.ignores import FileFilter
+from repoport.project.collector import collect_project
+from repoport.project.ignores import FileFilter
 from repoport.masking import MaskMap
 from repoport.masking.mask_map import PLACEHOLDER_RE
 

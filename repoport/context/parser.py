@@ -1,21 +1,16 @@
 """
-Восстановление проекта из markdown-контекста.
+Разбор Markdown-контекста в модель файлов проекта.
 
-Разбирает файл, созданный командой ``repoport md``, и раскладывает файлы
-проекта по путям. Формат секций описан в ``render_md.py``.
+Разбирает файл, созданный командой ``repoport md``, и возвращает имена и
+содержимое файлов. Запись на диск и изменение локального состояния выполняет
+``transfer.restore``.
 
 Свойства:
-
 - восстановление побайтово точное: табуляция, пустые строки в конце файла,
-  ``\\r\\n`` и отсутствие перевода строки в конце сохраняются;
-- плейсхолдеры маскирования (``__MASK_URL_01__``) остаются как есть —
-  исходных значений на другой машине нет. Для них создаётся шаблон
-  ``.repoport/mask_map.json`` с пустыми значениями: пользователь вписывает
-  значения, а ``repoport -a`` подставляет их в файлы;
-- файл из контекста не может быть записан за пределы папки назначения:
-  абсолютные пути и ``..`` отвергаются;
+  ``\r\n`` и отсутствие перевода строки в конце сохраняются;
 - дерево проекта из того же файла используется для сверки: файлы, которые
-  есть в дереве, но не имеют секции (и наоборот), попадают в предупреждения.
+  есть в дереве, но не имеют секции (и наоборот), могут быть показаны
+  вызывающей стороной как предупреждения.
 
 Контексты версии 1.0.0 (до появления пометки ``no-eol``) тоже читаются:
 каждый файл в них восстанавливается с одним переводом строки в конце.
@@ -25,12 +20,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
-from repoport.config import get_mask_map_path
-from repoport.masking.mask_map import PLACEHOLDER_RE, MaskMap
-from repoport.state import RestoreInfo, load_pending, save_pending, save_restore_info
-from repoport.render_md import (
+from repoport.context.render import (
     FILE_HEADER_PREFIX,
     FILES_HEADER,
     META_PREFIX,
@@ -52,14 +44,6 @@ _TREE_LINE_RE = re.compile(r"(?P<prefix>(?:│   |    )*)(?:├── |└──
 
 class ContextFormatError(Exception):
     """Файл не похож на контекст repoport или повреждён."""
-
-
-class UnsafePathError(Exception):
-    """Путь файла в контексте ведёт за пределы папки назначения."""
-
-
-class DestinationNotEmptyError(Exception):
-    """Папка назначения не пуста, а перезапись не разрешена."""
 
 
 @dataclass(frozen=True)
@@ -84,7 +68,7 @@ class ParsedContext:
     Attributes:
         root_name: имя проекта из заголовка дерева.
         files: файлы в порядке следования секций.
-        tree_files: пути файлов, перечисленных в дереве.
+        tree_files: пути файлов, перечисленные в дереве.
         meta: служебные данные выгрузки (``id``, ``base``); пусто для
             контекстов без служебной строки.
     """
@@ -105,35 +89,17 @@ class ParsedContext:
         return self.meta.get("base", "")
 
 
-@dataclass
-class RestoreReport:
-    """
-    Итог восстановления.
-
-    Attributes:
-        destination: папка, в которую восстановлен проект.
-        written: количество записанных файлов.
-        placeholders: количество плейсхолдеров маскирования в файлах.
-        warnings: расхождения между деревом и секциями.
-    """
-
-    destination: Path
-    written: int = 0
-    placeholders: int = 0
-    warnings: list[str] = field(default_factory=list)
-
-
 def _strip_cr(line: str) -> str:
     """
-    Убирает завершающий ``\\r`` у служебной строки.
+    Убирает завершающий ``\r`` у служебной строки.
 
     Нужен, если файл контекста по дороге был сконвертирован в CRLF.
 
     Args:
-        line: строка без ``\\n``.
+        line: строка без ``\n``.
 
     Returns:
-        str: строка без завершающего ``\\r``.
+        str: строка без завершающего ``\r``.
     """
     return line[:-1] if line.endswith("\r") else line
 
@@ -300,127 +266,6 @@ def parse_context(text: str) -> ParsedContext:
         raise ContextFormatError("в контексте нет ни одного файла.")
 
     return ParsedContext(root_name=root_name, files=tuple(files), tree_files=tree_files, meta=meta)
-
-
-def safe_target(destination: Path, rel_path: str) -> Path:
-    """
-    Вычисляет путь файла внутри папки назначения.
-
-    Args:
-        destination: папка назначения (абсолютный путь).
-        rel_path: относительный путь из контекста.
-
-    Returns:
-        Path: абсолютный путь файла.
-
-    Raises:
-        UnsafePathError: если путь абсолютный, содержит ``..``, обратный
-            слэш, диск Windows или иным способом выходит за пределы папки.
-    """
-    posix = PurePosixPath(rel_path)
-    if (
-        not rel_path
-        or "\\" in rel_path
-        or posix.is_absolute()
-        or any(part in ("", ".", "..") for part in rel_path.split("/"))
-        or ":" in posix.parts[0]
-    ):
-        raise UnsafePathError(f"недопустимый путь файла в контексте: {rel_path!r}")
-
-    target = (destination / Path(*posix.parts)).resolve()
-    if not target.is_relative_to(destination.resolve()):
-        raise UnsafePathError(f"путь выходит за пределы папки назначения: {rel_path!r}")
-    return target
-
-
-def restore_project(parsed: ParsedContext, destination: Path, force: bool = False) -> RestoreReport:
-    """
-    Записывает файлы из разобранного контекста в папку назначения.
-
-    Поведение:
-    - все пути проверяются до записи первого файла;
-    - непустая папка назначения допускается только с ``force=True``;
-      в этом случае файлы из контекста перезаписываются, остальные файлы
-      в папке не трогаются;
-    - содержимое записывается побайтово, без преобразования переводов строк.
-
-    Args:
-        parsed: разобранный контекст.
-        destination: папка назначения.
-        force: разрешить запись в непустую папку.
-
-    Returns:
-        RestoreReport: итог восстановления.
-
-    Raises:
-        UnsafePathError: если какой-либо путь небезопасен.
-        DestinationNotEmptyError: если папка не пуста, а force не задан.
-    """
-    destination = destination.expanduser().resolve()
-    targets = [(safe_target(destination, file.rel_path), file) for file in parsed.files]
-
-    if destination.exists() and any(destination.iterdir()) and not force:
-        raise DestinationNotEmptyError(
-            f"папка {destination} не пуста. Укажите другую через --dest "
-            "или разрешите перезапись через --force."
-        )
-
-    report = RestoreReport(destination=destination)
-
-    section_paths = {file.rel_path for file in parsed.files}
-    for missing in sorted(parsed.tree_files - section_paths):
-        report.warnings.append(f"файл есть в дереве, но нет его содержимого: {missing}")
-    for extra in sorted(section_paths - parsed.tree_files):
-        report.warnings.append(f"содержимое есть, но файла нет в дереве: {extra}")
-
-    for target, file in targets:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(file.text.encode("utf-8"))
-        report.written += 1
-        report.placeholders += len(PLACEHOLDER_RE.findall(file.text))
-
-    return report
-
-
-def write_placeholder_template(destination: Path, parsed: ParsedContext) -> tuple[int, int]:
-    """
-    Создаёт или дополняет ``.repoport/mask_map.json`` пустыми значениями.
-
-    Поведение:
-    - в карту попадает каждый плейсхолдер, найденный в восстановленных файлах;
-    - уже заполненные значения существующей карты не меняются;
-    - счётчики поднимаются до максимальных номеров, чтобы новые значения на
-      этой машине не получили занятые номера;
-    - все найденные плейсхолдеры отмечаются как ожидающие заполнения
-      (``pending.json``) — только их подставляет ``repoport -a``;
-    - в ``restore.json`` записываются выгрузка-основа и список
-      восстановленных файлов.
-
-    Args:
-        destination: папка восстановленного проекта.
-        parsed: разобранный контекст.
-
-    Returns:
-        tuple[int, int]: (всего плейсхолдеров в файлах, добавлено новых записей).
-
-    Raises:
-        MaskMapFormatError: если существующая карта повреждена.
-    """
-    destination = destination.expanduser().resolve()
-    save_restore_info(
-        destination,
-        RestoreInfo(base=parsed.context_id, files=frozenset(file.rel_path for file in parsed.files)),
-    )
-
-    found = sorted({p for file in parsed.files for p in PLACEHOLDER_RE.findall(file.text)})
-    if not found:
-        return 0, 0
-
-    mask_map = MaskMap.load(get_mask_map_path(destination))
-    added = sum(mask_map.ensure_placeholder(placeholder) for placeholder in found)
-    mask_map.save()
-    save_pending(destination, load_pending(destination) | set(found))
-    return len(found), added
 
 
 def load_context(path: Path) -> ParsedContext:

@@ -16,7 +16,9 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from repoport.ignores import FileFilter
+from repoport import CONFIG_DIR_NAME
+from repoport.project.config import CONFIG_FILE_NAME
+from repoport.project.ignores import FileFilter
 
 SCAN_SIZE_WARNING_BYTES = 15 * 1024 * 1024
 
@@ -246,7 +248,7 @@ def print_size_hints(summary: ProjectScanSummary) -> None:
         summary: результат предварительного сканирования.
     """
     min_size = summary.total_size_bytes * HINT_MIN_SHARE
-    print("Что можно сделать в .repoport/config.toml:")
+    print(f"Что можно сделать в {CONFIG_DIR_NAME}/{CONFIG_FILE_NAME}:")
 
     directories = [
         item

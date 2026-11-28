@@ -1,7 +1,7 @@
-# Настройки repoport для этого проекта.
+# Настройки {{PROJECT_NAME}} для этого проекта.
 #
 # Итоговые правила = этот файл + глобальный конфиг пользователя
-# (путь к нему печатает команда `repoport init`).
+# (путь к нему печатает команда `{{PROJECT_NAME}} init`).
 # Строка с префиксом "!" снимает правило, пришедшее из глобального конфига,
 # например "!.ini" в [include].extensions.
 
@@ -33,7 +33,7 @@ names = [
 #   "*.lock"  — wildcard-паттерн по имени или относительному пути
 rules = [
   # Служебные каталоги
-  ".git", ".idea", ".vscode", ".repoport", "__pycache__",
+  ".git", ".idea", ".vscode", "{{CONFIG_DIR_NAME}}", "__pycache__",
   ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", "node_modules",
   # Виртуальные окружения и сборка
   ".venv", "venv", "env", "dist", "build", "*.egg-info",

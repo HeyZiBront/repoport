@@ -19,8 +19,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from repoport import CONFIG_DIR_NAME, PROJECT_NAME
 from repoport.cli import _configure_utf8_output, main
-from repoport.config import (
+from repoport.context.parser import parse_context
+from repoport.masking import MaskMap, compile_term_rules, mask_text, unmask_text
+from repoport.project.config import (
     DEFAULT_OUTPUT_FILE_NAME,
     GLOBAL_CONFIG_DIR_ENV,
     get_global_config_path,
@@ -28,8 +31,6 @@ from repoport.config import (
     get_project_config_path,
     read_default_text,
 )
-from repoport.masking import MaskMap, compile_term_rules, mask_text, unmask_text
-from repoport.restore import parse_context
 
 FAILURES: list[str] = []
 
@@ -78,7 +79,7 @@ def configure_project(root: Path) -> None:
     text = text.replace("terms = []", 'terms = ["~ProjectX"]')
     text = text.replace('"poetry.lock",', '"poetry.lock", "app/generated",')
     config_path.write_text(text, encoding="utf-8")
-    (root / ".repoport" / "prompt.md").write_text("ТЕСТОВЫЙ ПРОМПТ\n", encoding="utf-8")
+    (root / CONFIG_DIR_NAME / "prompt.md").write_text("ТЕСТОВЫЙ ПРОМПТ\n", encoding="utf-8")
 
 
 def configure_global() -> None:
@@ -90,7 +91,7 @@ def configure_global() -> None:
 
 def find_outputs(base: Path) -> list[Path]:
     """Возвращает сгенерированный контекст проекта (список из 0 или 1 файла)."""
-    path = base / ".repoport" / DEFAULT_OUTPUT_FILE_NAME
+    path = base / CONFIG_DIR_NAME / DEFAULT_OUTPUT_FILE_NAME
     return [path] if path.exists() else []
 
 
@@ -231,9 +232,9 @@ def check_restore_roundtrip(tmp: Path) -> None:
         "zzz-secret" not in secret_text and "__MASK_SECRET_" in secret_text,
         "секрет восстановлен плейсхолдером",
     )
-    map_path = dest / ".repoport" / "mask_map.json"
+    map_path = dest / CONFIG_DIR_NAME / "mask_map.json"
     check(
-        sorted(path.name for path in (dest / ".repoport").iterdir())
+        sorted(path.name for path in (dest / CONFIG_DIR_NAME).iterdir())
         == ["mask_map.json", "pending.json", "restore.json"],
         "в служебной папке только шаблон карты и сведения о восстановлении",
     )
@@ -342,8 +343,8 @@ def check_sync_cycle(tmp: Path) -> None:
     check(run(machine_a) == 0, "А: выгрузка создана")
     ctx1 = latest_output(machine_a)
     ctx1_text = ctx1.read_text(encoding="utf-8")
-    context_id = re.search(r"<!-- repoport: .*?id=(\w+) -->", ctx1_text).group(1)
-    check((machine_a / ".repoport" / "snapshots" / f"{context_id}.json").exists(), "А: снимок сохранён")
+    context_id = re.search(rf"<!-- {PROJECT_NAME}: .*?id=(\w+) -->", ctx1_text).group(1)
+    check((machine_a / CONFIG_DIR_NAME / "snapshots" / f"{context_id}.json").exists(), "А: снимок сохранён")
     check("__MASK_LITERAL_" in ctx1_text, "А: пример плейсхолдера в документации экранирован")
 
     machine_b = tmp / "B" / "proj"
@@ -380,7 +381,7 @@ def check_sync_cycle(tmp: Path) -> None:
     check((machine_a / "app/keep.py").read_text(encoding="utf-8") == "KEEP = True\n", "неизменённый файл цел")
     check((machine_a / "data/table.foo").exists(), "файл вне белого списка Б не удалён")
     check("VALUE = 3  # А" in (machine_a / "app/conflict.py").read_text(encoding="utf-8"), "конфликт: версия А цела")
-    conflict_copies = list((machine_a / ".repoport" / "conflicts").rglob("conflict.py"))
+    conflict_copies = list((machine_a / CONFIG_DIR_NAME / "conflicts").rglob("conflict.py"))
     check(
         len(conflict_copies) == 1 and "VALUE = 2  # Б" in conflict_copies[0].read_text(encoding="utf-8"),
         "конфликт: версия Б сохранена отдельно",
@@ -455,7 +456,7 @@ def check_unmasked_sync_cycle(tmp: Path) -> None:
     run(machine_a)
     check(run(machine_a) == 0, "Без маскирования Б: исходная выгрузка создана")
     ctx1 = latest_output(machine_a)
-    context_id = re.search(r"<!-- repoport: .*?id=(\w+) -->", ctx1.read_text(encoding="utf-8")).group(1)
+    context_id = re.search(rf"<!-- {PROJECT_NAME}: .*?id=(\w+) -->", ctx1.read_text(encoding="utf-8")).group(1)
 
     check(main(["-r", str(ctx1), "--dest", str(machine_b)]) == 0, "Без маскирования Б: проект восстановлен")
     run(machine_b)
@@ -479,7 +480,7 @@ def check_unmasked_sync_cycle(tmp: Path) -> None:
     check('password = "real-secret"' in settings, "исходный секрет восстановлен на А")
     check('API_URL = "https://plain.from-b.example"' in settings, "новый URL применён без -a")
     check('NEW_SECRET = "plain-secret"' in settings, "новый секрет применён без -a")
-    check(not (machine_a / ".repoport" / "pending.json").exists(), "новые значения не требуют -a")
+    check(not (machine_a / CONFIG_DIR_NAME / "pending.json").exists(), "новые значения не требуют -a")
 
     edit(machine_b / "app" / "settings.py", "TIMEOUT = 10", "TIMEOUT = 20")
     check(run(machine_b) == 0, "Без маскирования Б: второй diff создан")
@@ -561,13 +562,13 @@ def check_persons_cycle(tmp: Path) -> None:
         check(True, "замаскированный Python-файл синтаксически корректен")
     except SyntaxError:
         check(False, "замаскированный Python-файл синтаксически корректен")
-    template = json.loads((machine_b / ".repoport/mask_map.json").read_text(encoding="utf-8"))
+    template = json.loads((machine_b / f"{CONFIG_DIR_NAME}/mask_map.json").read_text(encoding="utf-8"))
     person_keys = [k for k in template["entries"] if k.startswith("__MASK_PERSON_")]
     check(person_keys and all(template["entries"][k] == "" for k in person_keys), "шаблон PERSON с пустыми значениями")
 
     filled = dict(template)
     filled["entries"] = {k: entries.get(k, "") for k in template["entries"]}
-    (machine_b / ".repoport/mask_map.json").write_text(json.dumps(filled, ensure_ascii=False, indent=2), encoding="utf-8")
+    (machine_b / f"{CONFIG_DIR_NAME}/mask_map.json").write_text(json.dumps(filled, ensure_ascii=False, indent=2), encoding="utf-8")
     check(main(["-a", str(machine_b)]) == 0, "ФИО: -a на Б")
     for rel_path, text in PERSON_FILES.items():
         check((machine_b / rel_path).read_text(encoding="utf-8") == text, f"-a восстановил побайтово: {rel_path}")
@@ -616,7 +617,7 @@ def main_test() -> int:
     print("\n[0] Первый запуск создаёт настройки и останавливается")
     check(run(base) == 0, "первый запуск завершился успешно")
     check(get_project_config_path(base).exists(), "config.toml проекта создан")
-    check((base / ".repoport" / "prompt.md").exists(), "prompt.md создан")
+    check((base / CONFIG_DIR_NAME / "prompt.md").exists(), "prompt.md создан")
     check(get_global_config_path().exists(), "глобальный config.toml создан")
     check(not find_outputs(base), "контекст на первом запуске не создаётся")
     check(main(["init", "--base", str(base)]) == 0, "повторный init ничего не ломает")
@@ -627,10 +628,10 @@ def main_test() -> int:
     check(run(base) == 0, "команда md завершилась успешно")
     check(bool(find_outputs(base)), "файл контекста создан")
     output = latest_output(base)
-    check(output.name == "context.md", "контекст записан в .repoport/context.md")
+    check(output.name == "context.md", f"контекст записан в {CONFIG_DIR_NAME}/context.md")
     text_first = output.read_text(encoding="utf-8")
     check(
-        re.match(r"<!-- repoport: date=\d{2}\.\d{2}\.\d{4} time=\d{2}:\d{2} id=\w+ -->\n", text_first)
+        re.match(rf"<!-- {PROJECT_NAME}: date=\d{{2}}\.\d{{2}}\.\d{{4}} time=\d{{2}}:\d{{2}} id=\w+ -->\n", text_first)
         is not None,
         "первая строка — дата, время и идентификатор выгрузки",
     )
@@ -735,9 +736,9 @@ def main_test() -> int:
     config_path.write_text("[unknown]\nx = 1\n", encoding="utf-8")
     check(run(base) == 1, "неизвестный раздел останавливает генерацию")
 
-    print("\n[9] Карта маскирования лежит внутри .repoport")
+    print(f"\n[9] Карта маскирования лежит внутри {CONFIG_DIR_NAME}")
     check(get_mask_map_path(base).exists(), "mask_map.json создан")
-    check(get_mask_map_path(base).parent.name == ".repoport", "карта внутри .repoport")
+    check(get_mask_map_path(base).parent.name == CONFIG_DIR_NAME, f"карта внутри {CONFIG_DIR_NAME}")
 
     print("\n[10] Утечки и ложные срабатывания маскирования")
     check_leaks_and_false_positives()

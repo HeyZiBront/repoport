@@ -29,12 +29,12 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from repoport import CONFIG_DIR_NAME, PACKAGE_NAME, PROJECT_NAME, PROJECT_TITLE
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover - ветка для Python 3.9 и 3.10
     import tomli as tomllib
-
-CONFIG_DIR_NAME = ".repoport"
 
 CONFIG_FILE_NAME = "config.toml"
 PROMPT_FILE_NAME = "prompt.md"
@@ -46,7 +46,7 @@ MASK_MAP_FILE_NAME = "mask_map.json"
 DEFAULT_OUTPUT_FILE_NAME = "context.md"
 
 #: Переменная окружения, переопределяющая каталог глобального конфига.
-GLOBAL_CONFIG_DIR_ENV = "REPOPORT_CONFIG_DIR"
+GLOBAL_CONFIG_DIR_ENV = f"{PROJECT_NAME.upper().replace('-', '_')}_CONFIG_DIR"
 
 REMOVE_PREFIX = "!"
 
@@ -180,10 +180,15 @@ def read_default_text(filename: str) -> str:
     Returns:
         str: содержимое файла в кодировке utf-8.
     """
-    return (
-        resources.files("repoport.defaults")
+    text = (
+        resources.files(f"{PACKAGE_NAME}.defaults")
         .joinpath(filename)
         .read_text(encoding="utf-8")
+    )
+    return (
+        text.replace("{{PROJECT_NAME}}", PROJECT_NAME)
+        .replace("{{PROJECT_TITLE}}", PROJECT_TITLE)
+        .replace("{{CONFIG_DIR_NAME}}", CONFIG_DIR_NAME)
     )
 
 

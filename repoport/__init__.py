@@ -10,5 +10,21 @@
 ``.repoport/mask_map.json`` и никогда не покидает машину.
 """
 
-__all__ = ["__version__"]
+__all__ = [
+    "CONFIG_DIR_NAME",
+    "PACKAGE_NAME",
+    "PROJECT_NAME",
+    "PROJECT_TITLE",
+    "__version__",
+]
+
+#: Имя дистрибутива, консольной команды и служебного протокола.
+PROJECT_NAME = "repoport"
+#: Отображаемое название продукта в документации и ресурсах.
+PROJECT_TITLE = "RepoPort"
+#: Имя импортируемого Python-пакета; вычисляется из фактического импорта.
+PACKAGE_NAME = __name__
+#: Каталог локальных настроек и состояния проекта.
+CONFIG_DIR_NAME = f".{PROJECT_NAME}"
+
 __version__ = "1.2.1"

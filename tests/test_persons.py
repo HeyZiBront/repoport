@@ -18,7 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from repoport.config import ConfigError, GLOBAL_CONFIG_DIR_ENV, load_settings  # noqa: E402
+from repoport import CONFIG_DIR_NAME  # noqa: E402
+from repoport.project.config import ConfigError, GLOBAL_CONFIG_DIR_ENV, load_settings  # noqa: E402
 from repoport.masking import (  # noqa: E402
     MaskMap,
     compile_person_rule,
@@ -379,7 +380,7 @@ class ConfigTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.old_env = os.environ.get(GLOBAL_CONFIG_DIR_ENV)
         os.environ[GLOBAL_CONFIG_DIR_ENV] = str(self.tmp / "global")
-        (self.tmp / "proj" / ".repoport").mkdir(parents=True)
+        (self.tmp / "proj" / CONFIG_DIR_NAME).mkdir(parents=True)
 
     def tearDown(self) -> None:
         if self.old_env is None:
@@ -405,7 +406,7 @@ class ConfigTest(unittest.TestCase):
         settings = load_settings(self.tmp / "proj")
         self.assertFalse(settings.mask_persons)
         self.assertEqual(settings.mask_persons_ignore, ("Робот Эреб",))
-        self.write(self.tmp / "proj" / ".repoport" / "config.toml", "[mask]\npersons = true\n")
+        self.write(self.tmp / "proj" / CONFIG_DIR_NAME / "config.toml", "[mask]\npersons = true\n")
         self.assertTrue(load_settings(self.tmp / "proj").mask_persons)
 
     def test_restored_masking_default_and_override(self) -> None:
@@ -414,11 +415,11 @@ class ConfigTest(unittest.TestCase):
 
         self.write(self.tmp / "global" / "config.toml", "[mask]\nenabled = true\n")
         self.assertTrue(load_settings(self.tmp / "proj", restored=True).mask_enabled)
-        self.write(self.tmp / "proj" / ".repoport" / "config.toml", "[mask]\nenabled = false\n")
+        self.write(self.tmp / "proj" / CONFIG_DIR_NAME / "config.toml", "[mask]\nenabled = false\n")
         self.assertFalse(load_settings(self.tmp / "proj", restored=True).mask_enabled)
 
     def test_invalid_value(self) -> None:
-        self.write(self.tmp / "proj" / ".repoport" / "config.toml", '[mask]\npersons = "yes"\n')
+        self.write(self.tmp / "proj" / CONFIG_DIR_NAME / "config.toml", '[mask]\npersons = "yes"\n')
         with self.assertRaises(ConfigError):
             load_settings(self.tmp / "proj")
 

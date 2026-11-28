@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from repoport.ignores import FileFilter
+from repoport.project.ignores import FileFilter
 
 
 class UndecodableFileError(Exception):

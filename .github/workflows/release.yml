@@ -1,0 +1,47 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Verify and publish release
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+      - name: Install release tools
+        run: python -m pip install --upgrade pip poetry twine
+      - name: Check that tag matches package version
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: >-
+          python -c "import os, tomllib; from pathlib import Path;
+          actual = tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'];
+          expected = os.environ['TAG_NAME'].removeprefix('v');
+          assert actual == expected, f'Tag {expected} does not match package version {actual}'"
+      - name: Check project metadata and lock file
+        run: poetry check --lock
+      - name: Install package
+        run: python -m pip install .
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t .
+      - name: End-to-end smoke tests
+        run: python tests/smoke_test.py
+      - name: Build package
+        run: poetry build
+      - name: Check distributions
+        run: python -m twine check dist/*
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

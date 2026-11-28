@@ -1,0 +1,9 @@
+.idea
+__pycache__
+.vscode
+.venv
+.env
+.repoport
+venv
+.DS_Store
+dist

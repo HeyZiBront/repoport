@@ -1,0 +1,80 @@
+"""Тесты объединения настроек и фильтрации файлов."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from repoport.config import ConfigError, GLOBAL_CONFIG_DIR_ENV, load_settings  # noqa: E402
+from repoport.ignores import FileFilter  # noqa: E402
+
+
+class SettingsTest(unittest.TestCase):
+    """Проверки проектного и глобального конфигов."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.project = self.tmp / "project"
+        (self.project / ".repoport").mkdir(parents=True)
+        self.old_env = os.environ.get(GLOBAL_CONFIG_DIR_ENV)
+        os.environ[GLOBAL_CONFIG_DIR_ENV] = str(self.tmp / "global")
+
+    def tearDown(self) -> None:
+        if self.old_env is None:
+            os.environ.pop(GLOBAL_CONFIG_DIR_ENV, None)
+        else:
+            os.environ[GLOBAL_CONFIG_DIR_ENV] = self.old_env
+
+    def write(self, path: Path, text: str) -> None:
+        """Записывает тестовый конфиг."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_global_merge_and_project_removal(self) -> None:
+        self.write(
+            self.tmp / "global" / "config.toml",
+            '[include]\nextensions = [".ini"]\n'
+            '[ignore]\nrules = ["global-dir"]\n'
+            '[mask]\nterms = ["~Company"]\n',
+        )
+        self.write(
+            self.project / ".repoport" / "config.toml",
+            '[include]\nextensions = [".py", "!.ini"]\n[ignore]\nrules = ["local-dir"]\n',
+        )
+
+        settings = load_settings(self.project)
+
+        self.assertIn(".py", settings.include_extensions)
+        self.assertNotIn(".ini", settings.include_extensions)
+        self.assertEqual(settings.ignore_rules, frozenset({"global-dir", "local-dir"}))
+        self.assertEqual(settings.mask_terms, ("~Company",))
+
+    def test_invalid_flag_is_rejected(self) -> None:
+        self.write(
+            self.project / ".repoport" / "config.toml",
+            '[mask]\nenabled = "yes"\n',
+        )
+        with self.assertRaises(ConfigError):
+            load_settings(self.project)
+
+    def test_file_filter(self) -> None:
+        settings = load_settings(self.project)
+        file_filter = FileFilter.from_settings(
+            self.project,
+            settings,
+        )
+
+        self.assertTrue(file_filter.is_included(self.project / "main.py"))
+        self.assertTrue(file_filter.is_included(self.project / "Dockerfile"))
+        self.assertFalse(file_filter.is_included(self.project / "image.png"))
+        self.assertTrue(file_filter.is_ignored(self.project / ".env"))
+        self.assertTrue(file_filter.is_ignored(self.project / "venv" / "main.py"))
+
+
+if __name__ == "__main__":
+    unittest.main()

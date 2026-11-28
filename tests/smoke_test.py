@@ -1,0 +1,771 @@
+"""
+Смоук-тест 1.0.0: настройки, белый список, стабильность плейсхолдеров,
+обратимость, остановка на кодировке, утечки маскирования, маскирование ФИО.
+
+Глобальный конфиг пользователя изолирован через REPOPORT_CONFIG_DIR.
+
+Запуск: python tests/smoke_test.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from repoport.cli import _configure_utf8_output, main
+from repoport.config import (
+    DEFAULT_OUTPUT_FILE_NAME,
+    GLOBAL_CONFIG_DIR_ENV,
+    get_global_config_path,
+    get_mask_map_path,
+    get_project_config_path,
+    read_default_text,
+)
+from repoport.masking import MaskMap, compile_term_rules, mask_text, unmask_text
+from repoport.restore import parse_context
+
+FAILURES: list[str] = []
+
+
+def check(condition: bool, message: str) -> None:
+    """Фиксирует результат проверки."""
+    if condition:
+        print(f"  ok   {message}")
+    else:
+        print(f"  FAIL {message}")
+        FAILURES.append(message)
+
+
+def make_project(root: Path) -> None:
+    """Создаёт тестовый проект с секретами разных типов."""
+    (root / "app").mkdir(parents=True)
+
+    (root / "app" / "settings.py").write_text(
+        'DB_URL = "postgresql://svc:hunter2@db.internal.corp:5432/main"\n'
+        'ADMIN_EMAIL = "ivanov@corp.local"\n'
+        'password = "s3cr3t-value"\n'
+        'GITLAB_TOKEN = "glpat-ABCDEFGHIJKLMNOPQRST"\n'
+        'OTHER_URL = "https://wiki.internal.corp/page"\n'
+        "# ProjectX и projectx в разном регистре\n",
+        encoding="utf-8",
+    )
+    (root / "README.md").write_text(
+        "Проект ProjectX работает с https://wiki.internal.corp/page\n",
+        encoding="utf-8",
+    )
+
+    (root / "app" / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe")
+    (root / "app" / "photo.jpeg").write_bytes(b"\xff\xd8\xff\xe0")
+    (root / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
+    (root / ".env.prod").write_text("DB_PASSWORD=prod-secret\n", encoding="utf-8")
+    (root / "app" / "generated").mkdir()
+    (root / "app" / "generated" / "big.py").write_text("X = 1\n", encoding="utf-8")
+    (root / "docs").mkdir()
+    (root / "docs" / "about.md").write_text("Сделано в AcmeCorp\n", encoding="utf-8")
+
+
+def configure_project(root: Path) -> None:
+    """Правит созданный init конфиг проекта и промпт."""
+    config_path = get_project_config_path(root)
+    text = config_path.read_text(encoding="utf-8")
+    text = text.replace("terms = []", 'terms = ["~ProjectX"]')
+    text = text.replace('"poetry.lock",', '"poetry.lock", "app/generated",')
+    config_path.write_text(text, encoding="utf-8")
+    (root / ".repoport" / "prompt.md").write_text("ТЕСТОВЫЙ ПРОМПТ\n", encoding="utf-8")
+
+
+def configure_global() -> None:
+    """Добавляет термин в глобальный конфиг."""
+    path = get_global_config_path()
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace('terms = []', 'terms = ["~AcmeCorp", "OldTerm"]'), encoding="utf-8")
+
+
+def find_outputs(base: Path) -> list[Path]:
+    """Возвращает сгенерированный контекст проекта (список из 0 или 1 файла)."""
+    path = base / ".repoport" / DEFAULT_OUTPUT_FILE_NAME
+    return [path] if path.exists() else []
+
+
+def without_meta(text: str) -> str:
+    """Отрезает первую (служебную) строку с датой и временем генерации."""
+    return text.split("\n", 1)[1]
+
+
+def latest_output(base: Path) -> Path:
+    """Возвращает последний сгенерированный контекст."""
+    outputs = find_outputs(base)
+    if not outputs:
+        raise AssertionError("контекст не найден")
+    return outputs[-1]
+
+
+def run(base: Path) -> int:
+    """Запускает команду md для тестового проекта."""
+    return main(["md", "--base", str(base)])
+
+
+#: Строки, в которых значение после «→» обязано исчезнуть из текста.
+MUST_MASK: tuple[tuple[str, str], ...] = (
+    ("DB_PASSWORD=SuperSecret123", "SuperSecret123"),
+    ('SECRET_KEY = "django-insecure-abc123"', "django-insecure-abc123"),
+    ('KAFKA_SASL_PASSWORD: "kpass"', "kpass"),
+    ('{"password": "p@ss w0rd"}', "p@ss w0rd"),
+    ("export AWS_SECRET_ACCESS_KEY=abc/def+ghi", "abc/def+ghi"),
+    ("jwt = eyJhbGciOiJI.eyJzdWIiOjE.abc123-SIGtail", "SIGtail"),
+    ('headers = {"Authorization": "Bearer abc.def.ghi123"}', "ghi123"),
+    ('{"PRIVATE-TOKEN": "oldstyle12345"}', "oldstyle12345"),
+    ("requirepass foobared", "foobared"),
+    ('conn = "Server=x;Password=abc123;User=u"', "abc123"),
+    ('write_text("DB_PASSWORD=prod-secret\\n")', "prod-secret"),
+    ("DB_PASSWORD=crlf-secret\r\nOTHER=1\r\n", "crlf-secret"),
+    ("redis:\r\n  password: yaml-crlf\r\n", "yaml-crlf"),
+    ("    environment:\n      - KAFKA_PASSWORD=compose-secret\n", "compose-secret"),
+)
+
+#: Строки, которые маскирование не должно трогать.
+MUST_KEEP: tuple[str, ...] = (
+    "def login(user: str, password: Optional[str] = None) -> str:",
+    'TOKEN = os.environ["TOKEN"]',
+    "password_hash = make_hash(password)",
+    "token_count = 5",
+    'data = {"token": token, "password": self.password}',
+    "PASSWORD=${DB_PASSWORD}",
+    'headers = {"Authorization": f"Bearer {token}"}',
+    'url = f"https://{host}/api"',
+    "x = s.getAttributeValueXYZ()",
+    # Строки из реального проекта (CRLF): значение не должно браться
+    # с соседней строки, а аргумент функции — считаться строкой .env.
+    '    if role.auth_kind == "sasl":\r\n        if not role.sasl_username:\r\n',
+    "        if not role.sasl_password:\r\n            raise ValueError(\r\n",
+    '        sasl_password=role_secrets.get("sasl_password"),\r\n',
+    '        sasl_password=_get_first_non_empty_str(raw_target, "sasl.password", "sasl_password"),\r\n',
+    'match kind:\n    case "password": return None\n',
+    "requirepass = settings.requirepass\n",
+)
+
+
+def check_leaks_and_false_positives() -> None:
+    """Проверяет, что секреты маскируются, а обычный код остаётся нетронутым."""
+    mask_map = MaskMap(path=Path(tempfile.mkdtemp()) / "mask_map.json")
+
+    for line, secret in MUST_MASK:
+        masked, _ = mask_text(line, mask_map)
+        check(secret not in masked, f"замаскировано: {line}")
+        check(unmask_text(masked, mask_map) == line, f"восстановлено: {line}")
+
+    for line in MUST_KEEP:
+        masked, _ = mask_text(line, mask_map)
+        check(masked == line, f"не тронуто: {line}")
+
+    url_text = 'см. `https://host/a`, или https://host/a. "https://host/a\\n"'
+    masked, _ = mask_text(url_text, mask_map)
+    check(
+        masked.count(mask_map.placeholder_for("URL", "https://host/a")) == 3,
+        "один URL — один плейсхолдер, без хвостов `,.\\n",
+    )
+
+    masked, _ = mask_text("DB_PASSWORD=crlf-secret\r\n", mask_map)
+    check(
+        masked == f"DB_PASSWORD={mask_map.placeholder_for('SECRET', 'crlf-secret')}\r\n",
+        "значение в CRLF-файле маскируется без \\r",
+    )
+
+    masked, _ = mask_text('write_text("DB_PASSWORD=prod-secret\\n")', mask_map)
+    check(
+        mask_map.placeholder_for("SECRET", "prod-secret") in masked,
+        "значение без кавычек не захватывает литерал \\n",
+    )
+
+
+#: Файлы, неудобные для переноса через markdown: (путь, байты).
+TRICKY_FILES: tuple[tuple[str, bytes], ...] = (
+    ("app/tabs.py", b"def f():\n\treturn 1\n\n\n"),
+    ("app/crlf.py", b"a = 1\r\nb = 2\r\n"),
+    ("app/noeol.py", b"x = 1"),
+    ("app/empty.py", b""),
+    ("app/unicode.py", "\ufeff# Привет 🙂\n  \n".encode("utf-8")),
+    ("config.yaml", b"key: value   \n"),
+    (
+        "docs/fences.md",
+        "```python\nprint(1)\n```\n````\nquad\n````\n### proj/fake.py\n"
+        "## File contents:\n``````\n".encode("utf-8"),
+    ),
+)
+
+
+def check_restore_roundtrip(tmp: Path) -> None:
+    """Генерирует контекст, восстанавливает проект и сравнивает файлы побайтово."""
+    source = tmp / "proj"
+    for rel_path, data in TRICKY_FILES:
+        (source / rel_path).parent.mkdir(parents=True, exist_ok=True)
+        (source / rel_path).write_bytes(data)
+    (source / "app" / "secret.py").write_text('password = "zzz-secret"\n', encoding="utf-8")
+    secret_source = (source / "app" / "secret.py").read_bytes()
+    (source / "app" / "urls.py").write_text('URL = "https://keep.internal/x"\n', encoding="utf-8")
+
+    run(source)  # первый запуск создаёт настройки
+    check(run(source) == 0, "контекст для восстановления создан")
+    context = latest_output(source)
+
+    dest = tmp / "restored"
+    check(main(["-r", str(context), "--dest", str(dest)]) == 0, "restore завершился успешно")
+    agents_path = dest / "AGENTS.md"
+    check(
+        agents_path.is_file() and agents_path.read_text(encoding="utf-8") == read_default_text("agents_prompt.md"),
+        "при restore создан AGENTS.md с отдельным промптом для агентов",
+    )
+    for rel_path, data in TRICKY_FILES:
+        restored = dest / rel_path
+        check(restored.exists() and restored.read_bytes() == data, f"побайтово совпадает: {rel_path}")
+
+    secret_text = (dest / "app" / "secret.py").read_text(encoding="utf-8")
+    check(
+        "zzz-secret" not in secret_text and "__MASK_SECRET_" in secret_text,
+        "секрет восстановлен плейсхолдером",
+    )
+    map_path = dest / ".repoport" / "mask_map.json"
+    check(
+        sorted(path.name for path in (dest / ".repoport").iterdir())
+        == ["mask_map.json", "pending.json", "restore.json"],
+        "в служебной папке только шаблон карты и сведения о восстановлении",
+    )
+    template = json.loads(map_path.read_text(encoding="utf-8"))["entries"]
+    secret_placeholder = re.search(r"__MASK_SECRET_\d+__", secret_text).group(0)
+    url_placeholder = re.search(
+        r"__MASK_URL_\d+__", (dest / "app" / "urls.py").read_text(encoding="utf-8")
+    ).group(0)
+    check(
+        template.get(secret_placeholder) == "" and template.get(url_placeholder) == "",
+        "в шаблоне плейсхолдеры с пустыми значениями",
+    )
+
+    run(dest)  # init на восстановленном проекте
+    check(run(dest) == 0, "генерация на восстановленном проекте успешна")
+    after_md = json.loads(map_path.read_text(encoding="utf-8"))["entries"]
+    check(secret_placeholder in after_md, "очистка не удалила незаполненную запись")
+
+    check(main(["-r", str(context), "--dest", str(dest)]) == 1, "непустая папка без --force — отказ")
+    check(
+        main(["-r", str(context), "--dest", str(dest), "--force"]) == 0,
+        "с --force перезапись разрешена",
+    )
+
+    filled = json.loads(map_path.read_text(encoding="utf-8"))
+    filled["entries"][secret_placeholder] = "zzz-secret"
+    map_path.write_text(json.dumps(filled, ensure_ascii=False, indent=2), encoding="utf-8")
+    check(main(["-a", str(dest)]) == 0, "-a завершился успешно")
+    check(
+        (dest / "app" / "secret.py").read_bytes() == secret_source,
+        "заполненный плейсхолдер заменён, файл совпадает с исходным",
+    )
+    check(
+        url_placeholder in (dest / "app" / "urls.py").read_text(encoding="utf-8"),
+        "незаполненный плейсхолдер остался на месте",
+    )
+    for rel_path, data in TRICKY_FILES:
+        check((dest / rel_path).read_bytes() == data, f"-a не изменил: {rel_path}")
+    before_second = (dest / "app" / "secret.py").read_bytes()
+    check(main(["-a", str(dest)]) == 0, "повторный -a безопасен")
+    check((dest / "app" / "secret.py").read_bytes() == before_second, "повторный -a ничего не меняет")
+    check(
+        agents_path.read_text(encoding="utf-8") == read_default_text("agents_prompt.md"),
+        "-a не изменил примеры плейсхолдеров в AGENTS.md",
+    )
+
+    agents_path.write_text("# Custom agents\n", encoding="utf-8")
+    check(
+        main(["-r", str(context), "--dest", str(dest), "--force"]) == 0,
+        "повторный restore с --force завершился успешно",
+    )
+    check(
+        agents_path.read_text(encoding="utf-8") == "# Custom agents\n",
+        "существующий AGENTS.md не перезаписан",
+    )
+
+    map_path.write_text('{"format_version": 1, "entries": {"__MASK_URL_01__": "C:\\x"}}', encoding="utf-8")
+    check(main(["-a", str(dest)]) == 1, "битый JSON в карте — понятная ошибка")
+
+    evil = tmp / "evil.md"
+    evil.write_text(
+        "## Project tree proj:\n\n```text\n└── x.py\n```\n\n## File contents:\n\n"
+        "### proj/../escaped.py\n\n```python\nboom\n```\n",
+        encoding="utf-8",
+    )
+    check(
+        main(["-r", str(evil), "--dest", str(tmp / "evil_dest")]) == 1,
+        "путь с .. отвергнут",
+    )
+    check(not (tmp / "escaped.py").exists(), "файл за пределами папки не записан")
+
+    legacy = parse_context(
+        "ПРОМПТ\n\n## Древо проекта p:\n\n```text\n└── a.py\n```\n\n"
+        "## Содержимое файлов:\n\n### p/a.py\n\n```python\nx = 1\n```\n"
+    )
+    check(legacy.files[0].text == "x = 1\n", "контекст формата 1.0.0 читается")
+
+
+def edit(path: Path, old: str, new: str) -> None:
+    """Заменяет фрагмент текста в файле (для имитации правок)."""
+    text = path.read_text(encoding="utf-8")
+    assert old in text, f"{old!r} нет в {path}"
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def check_sync_cycle(tmp: Path) -> None:
+    """Полный цикл: выгрузка на А → правки на Б → применение на А."""
+    machine_a = tmp / "A" / "proj"
+    files = {
+        "app/settings.py": 'DB_URL = "postgresql://svc:hunter2@db.corp.local:5432/main"\n'
+        'password = "real-secret"\nTIMEOUT = 5\n',
+        "app/legacy.py": "def old():\n    return 1\n",
+        "app/keep.py": "KEEP = True\n",
+        "app/conflict.py": "VALUE = 1\n",
+        "app/a_only.py": "A_ONLY = 1\n",
+        "app/del_conflict.py": "DEL = 1\n",
+        "docs/README.md": "Пример: __MASK_URL_01__ — так выглядит плейсхолдер.\n",
+        "data/table.foo": "custom format\n",
+    }
+    for rel_path, text in files.items():
+        (machine_a / rel_path).parent.mkdir(parents=True, exist_ok=True)
+        (machine_a / rel_path).write_text(text, encoding="utf-8")
+
+    run(machine_a)  # init
+    edit(get_project_config_path(machine_a), '".py", ".pyi"', '".py", ".pyi", ".foo"')
+    check(run(machine_a) == 0, "А: выгрузка создана")
+    ctx1 = latest_output(machine_a)
+    ctx1_text = ctx1.read_text(encoding="utf-8")
+    context_id = re.search(r"<!-- repoport: .*?id=(\w+) -->", ctx1_text).group(1)
+    check((machine_a / ".repoport" / "snapshots" / f"{context_id}.json").exists(), "А: снимок сохранён")
+    check("__MASK_LITERAL_" in ctx1_text, "А: пример плейсхолдера в документации экранирован")
+
+    machine_b = tmp / "B" / "proj"
+    check(main(["-r", str(ctx1), "--dest", str(machine_b)]) == 0, "Б: проект восстановлен")
+    edit(machine_b / "app/settings.py", "TIMEOUT = 5", 'TIMEOUT = 30\nAPI_URL = "https://api.from-b.example/v2"')
+    (machine_b / "app/legacy.py").unlink()
+    (machine_b / "app/del_conflict.py").unlink()
+    (machine_b / "app/new.py").write_text("def new():\n    return 2\n", encoding="utf-8")
+    edit(machine_b / "app/conflict.py", "VALUE = 1", "VALUE = 2  # Б")
+    run(machine_b)  # init на Б: конфиг Б по умолчанию не знает про .foo
+    edit(get_project_config_path(machine_b), "enabled = false", "enabled = true")
+    check(run(machine_b) == 0, "Б: новый контекст создан")
+    ctx2 = latest_output(machine_b)
+    ctx2_text = ctx2.read_text(encoding="utf-8")
+    check(f"base={context_id}" in ctx2_text, "Б: контекст ссылается на выгрузку А")
+    check("### proj/data/table.foo" in ctx2_text, "Б: восстановленный файл вне белого списка Б не потерян")
+    check("api.from-b.example" not in ctx2_text, "Б: новое значение тоже замаскировано")
+
+    edit(machine_a / "app/conflict.py", "VALUE = 1", "VALUE = 3  # А")
+    edit(machine_a / "app/a_only.py", "A_ONLY = 1", "A_ONLY = 2")
+    edit(machine_a / "app/del_conflict.py", "DEL = 1", "DEL = 2")
+    edit(machine_a / "app/a_only.py", "A_ONLY = 2", 'A_ONLY = 2\nA_URL = "https://a-later.example"')
+    check(run(machine_a) == 0, "А: ещё одна выгрузка после первой (номера на А растут)")
+
+    check(main(["-s", str(ctx2), "--dest", str(machine_a)]) == 0, "А: -s завершился успешно")
+    settings = (machine_a / "app/settings.py").read_text(encoding="utf-8")
+    check("TIMEOUT = 30" in settings, "изменение с Б применено")
+    check("hunter2" in settings and "real-secret" in settings, "настоящие значения на месте")
+    check("a-later.example" not in settings, "номер с Б не спутан с номером, выданным на А позже")
+    new_placeholder = re.search(r'API_URL = "(__MASK_URL_\d+__)"', settings)
+    check(new_placeholder is not None, "новое значение с Б — новый плейсхолдер А")
+    check(not (machine_a / "app/legacy.py").exists(), "удалённый на Б файл удалён")
+    check((machine_a / "app/new.py").exists(), "созданный на Б файл создан")
+    check((machine_a / "app/keep.py").read_text(encoding="utf-8") == "KEEP = True\n", "неизменённый файл цел")
+    check((machine_a / "data/table.foo").exists(), "файл вне белого списка Б не удалён")
+    check("VALUE = 3  # А" in (machine_a / "app/conflict.py").read_text(encoding="utf-8"), "конфликт: версия А цела")
+    conflict_copies = list((machine_a / ".repoport" / "conflicts").rglob("conflict.py"))
+    check(
+        len(conflict_copies) == 1 and "VALUE = 2  # Б" in conflict_copies[0].read_text(encoding="utf-8"),
+        "конфликт: версия Б сохранена отдельно",
+    )
+    check((machine_a / "app/del_conflict.py").exists(), "удалён на Б, изменён на А — не удалён")
+    check("A_ONLY = 2" in (machine_a / "app/a_only.py").read_text(encoding="utf-8"), "правка только на А сохранена")
+    check(
+        (machine_a / "docs/README.md").read_text(encoding="utf-8") == files["docs/README.md"],
+        "пример плейсхолдера в документации не тронут",
+    )
+
+    map_path = get_mask_map_path(machine_a)
+    data = json.loads(map_path.read_text(encoding="utf-8"))
+    data["entries"][new_placeholder.group(1)] = "https://api.from-b.example/v2"
+    map_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    check(main(["-a", str(machine_a)]) == 0, "А: -a после заполнения")
+    check(
+        'API_URL = "https://api.from-b.example/v2"' in (machine_a / "app/settings.py").read_text(encoding="utf-8"),
+        "новое значение подставлено",
+    )
+    check(
+        (machine_a / "docs/README.md").read_text(encoding="utf-8") == files["docs/README.md"],
+        "-a не заменил пример в документации",
+    )
+
+    check(main(["-s", str(ctx2), "--dest", str(machine_a)]) == 1, "повторное применение без --force — отказ")
+    check(main(["-s", str(ctx1), "--dest", str(machine_a)]) == 1, "контекст без base без --force — отказ")
+
+    edit(
+        machine_b / "app/settings.py",
+        "TIMEOUT = 30",
+        'TIMEOUT = 60\nSECOND_URL = "https://second.from-b.example"',
+    )
+    check(run(machine_b) == 0, "Б: второй diff создан в той же рабочей копии")
+    ctx3 = latest_output(machine_b)
+    check(f"base={context_id}" in ctx3.read_text(encoding="utf-8"), "Б: второй diff сохраняет исходный base")
+    check(main(["-s", str(ctx3), "--dest", str(machine_a)]) == 0, "А: второй diff применён")
+    settings = (machine_a / "app/settings.py").read_text(encoding="utf-8")
+    check("TIMEOUT = 60" in settings, "второй diff применён к актуальному снимку")
+    check(
+        'API_URL = "https://api.from-b.example/v2"' in settings,
+        "подстановка нового значения не создаёт конфликт во втором diff",
+    )
+    second_placeholder = re.search(r'SECOND_URL = "(__MASK_URL_\d+__)"', settings)
+    check(second_placeholder is not None, "второе новое значение получило отдельный плейсхолдер")
+    data = json.loads(map_path.read_text(encoding="utf-8"))
+    data["entries"][second_placeholder.group(1)] = "https://second.from-b.example"
+    map_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    check(main(["-a", str(machine_a)]) == 0, "А: -a после второго diff")
+    settings = (machine_a / "app/settings.py").read_text(encoding="utf-8")
+    check('SECOND_URL = "https://second.from-b.example"' in settings, "второе новое значение подставлено")
+    check(
+        'API_URL = "https://api.from-b.example/v2"' in settings,
+        "первое новое значение не перезаписано вторым",
+    )
+    check(
+        "VALUE = 3  # А" in (machine_a / "app/conflict.py").read_text(encoding="utf-8"),
+        "ручное разрешение конфликта сохраняется при неизменном файле на Б",
+    )
+
+
+def check_unmasked_sync_cycle(tmp: Path) -> None:
+    """Последовательные diff восстановленного проекта без нового маскирования."""
+    machine_a = tmp / "UA" / "proj"
+    machine_b = tmp / "UB" / "proj"
+    (machine_a / "app").mkdir(parents=True)
+    (machine_a / "app" / "settings.py").write_text(
+        'password = "real-secret"\nTIMEOUT = 5\n',
+        encoding="utf-8",
+    )
+
+    run(machine_a)
+    check(run(machine_a) == 0, "Без маскирования Б: исходная выгрузка создана")
+    ctx1 = latest_output(machine_a)
+    context_id = re.search(r"<!-- repoport: .*?id=(\w+) -->", ctx1.read_text(encoding="utf-8")).group(1)
+
+    check(main(["-r", str(ctx1), "--dest", str(machine_b)]) == 0, "Без маскирования Б: проект восстановлен")
+    run(machine_b)
+    config_text = get_project_config_path(machine_b).read_text(encoding="utf-8")
+    check("enabled = false" in config_text, "восстановленный конфиг отключает маскирование")
+
+    edit(
+        machine_b / "app" / "settings.py",
+        "TIMEOUT = 5",
+        'TIMEOUT = 10\nAPI_URL = "https://plain.from-b.example"\nNEW_SECRET = "plain-secret"',
+    )
+    check(run(machine_b) == 0, "Без маскирования Б: первый diff создан")
+    ctx2 = latest_output(machine_b)
+    ctx2_text = ctx2.read_text(encoding="utf-8")
+    check("https://plain.from-b.example" in ctx2_text, "новый URL не маскируется на Б")
+    check('NEW_SECRET = "plain-secret"' in ctx2_text, "новый секрет не маскируется на Б")
+    check("real-secret" not in ctx2_text, "исходный секрет остаётся плейсхолдером")
+
+    check(main(["-s", str(ctx2), "--dest", str(machine_a)]) == 0, "Без маскирования Б: первый diff применён")
+    settings = (machine_a / "app" / "settings.py").read_text(encoding="utf-8")
+    check('password = "real-secret"' in settings, "исходный секрет восстановлен на А")
+    check('API_URL = "https://plain.from-b.example"' in settings, "новый URL применён без -a")
+    check('NEW_SECRET = "plain-secret"' in settings, "новый секрет применён без -a")
+    check(not (machine_a / ".repoport" / "pending.json").exists(), "новые значения не требуют -a")
+
+    edit(machine_b / "app" / "settings.py", "TIMEOUT = 10", "TIMEOUT = 20")
+    check(run(machine_b) == 0, "Без маскирования Б: второй diff создан")
+    ctx3 = latest_output(machine_b)
+    check(f"base={context_id}" in ctx3.read_text(encoding="utf-8"), "второй diff сохраняет base")
+    check(main(["-s", str(ctx3), "--dest", str(machine_a)]) == 0, "Без маскирования Б: второй diff применён")
+    settings = (machine_a / "app" / "settings.py").read_text(encoding="utf-8")
+    check("TIMEOUT = 20" in settings, "второй незамаскированный diff обновил файл")
+    check('API_URL = "https://plain.from-b.example"' in settings, "значение сохранилось во втором diff")
+
+
+#: Файлы с ФИО в разных контекстах: код, docstring, комментарии, JSON, markdown.
+PERSON_FILES: dict[str, str] = {
+    "app/team.py": (
+        '"""Модуль поддерживает Сидоров Алексей Петрович."""\n'
+        "# TODO(Кузнецов А.В.): переписать\n"
+        'AUTHOR = "Иванов Иван Иванович"\n'
+        "REVIEWERS = ['Петрова А.С.', 'Анна-Мария Сергеевна']\n"
+        'GREETING = f"Уважаемый Пётр Ильич, {1}"\n'
+    ),
+    "docs/team.md": "| Римская-Корсакова Ольга Петровна | ПМ |\n\nПисьмо Ивановой Анне Сергеевне.\n",
+    "data/staff.json": '{"fio": "Мамедов Рашид Гусейн оглы", "role": "Главная Страница"}\n',
+    "app/models.py": (
+        "class Employee:\n"
+        '    surname: str = "Морозова"\n'
+        "    name: str = 'Алина'\n"
+        'LABELS = {"surname": "Фамилия", "name": "Имя"}\n'
+    ),
+    "config/people.yaml": "lead:\n  last_name: Цой\n  first_name: Виктор\n",
+}
+
+#: ФИО, которые не должны попасть в контекст.
+PERSON_SECRETS: tuple[str, ...] = (
+    "Сидоров Алексей Петрович", "Кузнецов А.В.", "Иванов Иван Иванович", "Петрова А.С.",
+    "Анна-Мария Сергеевна", "Пётр Ильич", "Римская-Корсакова Ольга Петровна",
+    "Ивановой Анне Сергеевне", "Мамедов Рашид Гусейн оглы",
+    "Морозова", "Алина", "Цой", "Виктор",
+)
+
+
+def check_persons_cycle(tmp: Path) -> None:
+    """ФИО: маскирование, стабильность, -r, -a, -s и выключение через config.toml."""
+    machine_a = tmp / "PA" / "proj"
+    for rel_path, text in PERSON_FILES.items():
+        (machine_a / rel_path).parent.mkdir(parents=True, exist_ok=True)
+        (machine_a / rel_path).write_text(text, encoding="utf-8")
+
+    run(machine_a)  # init
+    edit(get_project_config_path(machine_a), '".py", ".pyi"', '".py", ".pyi", ".json"') \
+        if '".json"' not in get_project_config_path(machine_a).read_text(encoding="utf-8") else None
+    check(run(machine_a) == 0, "ФИО: выгрузка создана")
+    ctx1 = latest_output(machine_a)
+    ctx1_text = ctx1.read_text(encoding="utf-8")
+    for name in PERSON_SECRETS:
+        check(name not in ctx1_text, f"ФИО не утекло: {name}")
+    check("Главная Страница" in ctx1_text, "обычные слова с заглавной не тронуты")
+    check('{"surname": "Фамилия", "name": "Имя"}' in ctx1_text, "подписи полей не тронуты")
+    check("__MASK_PERSON_" in ctx1_text, "плейсхолдеры PERSON присутствуют")
+
+    entries = json.loads(get_mask_map_path(machine_a).read_text(encoding="utf-8"))["entries"]
+    persons = {v for k, v in entries.items() if k.startswith("__MASK_PERSON_")}
+    check(set(PERSON_SECRETS) <= persons, "все ФИО записаны в mask_map.json в исходном написании")
+
+    check(run(machine_a) == 0, "ФИО: повторная выгрузка")
+    check(
+        without_meta(latest_output(machine_a).read_text(encoding="utf-8")) == without_meta(ctx1_text),
+        "ФИО: повторная генерация даёт тот же контекст",
+    )
+    ctx1_text = latest_output(machine_a).read_text(encoding="utf-8")
+
+    # Восстановление на машине Б и заполнение значений.
+    machine_b = tmp / "PB" / "proj"
+    check(main(["-r", str(ctx1), "--dest", str(machine_b)]) == 0, "ФИО: проект восстановлен на Б")
+    team_b = (machine_b / "app/team.py").read_text(encoding="utf-8")
+    check("Иванов" not in team_b and "__MASK_PERSON_" in team_b, "на Б вместо ФИО плейсхолдеры")
+    import ast as _ast
+    try:
+        _ast.parse(team_b)
+        check(True, "замаскированный Python-файл синтаксически корректен")
+    except SyntaxError:
+        check(False, "замаскированный Python-файл синтаксически корректен")
+    template = json.loads((machine_b / ".repoport/mask_map.json").read_text(encoding="utf-8"))
+    person_keys = [k for k in template["entries"] if k.startswith("__MASK_PERSON_")]
+    check(person_keys and all(template["entries"][k] == "" for k in person_keys), "шаблон PERSON с пустыми значениями")
+
+    filled = dict(template)
+    filled["entries"] = {k: entries.get(k, "") for k in template["entries"]}
+    (machine_b / ".repoport/mask_map.json").write_text(json.dumps(filled, ensure_ascii=False, indent=2), encoding="utf-8")
+    check(main(["-a", str(machine_b)]) == 0, "ФИО: -a на Б")
+    for rel_path, text in PERSON_FILES.items():
+        check((machine_b / rel_path).read_text(encoding="utf-8") == text, f"-a восстановил побайтово: {rel_path}")
+
+    # Новая правка на Б с новым ФИО, перенос на А через -s.
+    machine_c = tmp / "PC" / "proj"
+    check(main(["-r", str(ctx1), "--dest", str(machine_c)]) == 0, "ФИО: проект восстановлен на В")
+    edit(machine_c / "app/team.py", 'AUTHOR = ', 'OWNER = "Голубева Ксения Аркадьевна"\nAUTHOR = ')
+    run(machine_c)  # init
+    edit(get_project_config_path(machine_c), "enabled = false", "enabled = true")
+    check(run(machine_c) == 0, "ФИО: контекст на В создан")
+    ctx2 = latest_output(machine_c)
+    check("Голубева" not in ctx2.read_text(encoding="utf-8"), "новое ФИО на В замаскировано")
+    check(main(["-s", str(ctx2), "--dest", str(machine_a)]) == 0, "ФИО: -s на А")
+    team_a = (machine_a / "app/team.py").read_text(encoding="utf-8")
+    check('AUTHOR = "Иванов Иван Иванович"' in team_a, "настоящие ФИО на А на месте")
+    new_person = re.search(r'OWNER = "(__MASK_PERSON_\d+__)"', team_a)
+    check(new_person is not None, "новое ФИО с В — новый плейсхолдер PERSON на А")
+    map_a = get_mask_map_path(machine_a)
+    data = json.loads(map_a.read_text(encoding="utf-8"))
+    data["entries"][new_person.group(1)] = "Голубева Ксения Аркадьевна"
+    map_a.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    check(main(["-a", str(machine_a)]) == 0, "ФИО: -a на А")
+    check(
+        'OWNER = "Голубева Ксения Аркадьевна"' in (machine_a / "app/team.py").read_text(encoding="utf-8"),
+        "новое ФИО подставлено на А",
+    )
+
+    # Выключение через config.toml.
+    edit(get_project_config_path(machine_a), "persons = true", "persons = false")
+    check(run(machine_a) == 0, "ФИО: выгрузка с persons = false")
+    check(
+        "Иванов Иван Иванович" in latest_output(machine_a).read_text(encoding="utf-8"),
+        "persons = false: ФИО не маскируются",
+    )
+
+
+def main_test() -> int:
+    """Выполняет все проверки."""
+    _configure_utf8_output()
+    tmp = Path(tempfile.mkdtemp())
+    os.environ[GLOBAL_CONFIG_DIR_ENV] = str(tmp / "global")
+    base = tmp / "r100m01"
+    make_project(base)
+
+    print("\n[0] Первый запуск создаёт настройки и останавливается")
+    check(run(base) == 0, "первый запуск завершился успешно")
+    check(get_project_config_path(base).exists(), "config.toml проекта создан")
+    check((base / ".repoport" / "prompt.md").exists(), "prompt.md создан")
+    check(get_global_config_path().exists(), "глобальный config.toml создан")
+    check(not find_outputs(base), "контекст на первом запуске не создаётся")
+    check(main(["init", "--base", str(base)]) == 0, "повторный init ничего не ломает")
+    configure_project(base)
+    configure_global()
+
+    print("\n[1] Второй запуск")
+    check(run(base) == 0, "команда md завершилась успешно")
+    check(bool(find_outputs(base)), "файл контекста создан")
+    output = latest_output(base)
+    check(output.name == "context.md", "контекст записан в .repoport/context.md")
+    text_first = output.read_text(encoding="utf-8")
+    check(
+        re.match(r"<!-- repoport: date=\d{2}\.\d{2}\.\d{4} time=\d{2}:\d{2} id=\w+ -->\n", text_first)
+        is not None,
+        "первая строка — дата, время и идентификатор выгрузки",
+    )
+
+    print("\n[1a] Белый список и исключения")
+    check("logo.png" not in text_first, "png не попал в контекст и не остановил генерацию")
+    check("photo.jpeg" not in text_first, "jpeg не попал в контекст")
+    check("### r100m01/Dockerfile" in text_first, "Dockerfile попал по [include].names")
+    check("prod-secret" not in text_first and ".env.prod" not in text_first, ".env.prod исключён")
+    check("big.py" not in text_first, "исключение по относительному пути app/generated")
+    check("AcmeCorp" not in text_first, "термин из глобального конфига замаскирован")
+
+    print("\n[2] Содержимое замаскировано")
+    for secret in (
+        "hunter2",
+        "ivanov@corp.local",
+        "s3cr3t-value",
+        "glpat-ABCDEFGHIJKLMNOPQRST",
+        "wiki.internal.corp",
+    ):
+        check(secret not in text_first, f"секрет не утёк: {secret}")
+
+    check("__MASK_URL_" in text_first, "плейсхолдеры URL присутствуют")
+    check("__MASK_EMAIL_" in text_first, "плейсхолдеры EMAIL присутствуют")
+    check("__MASK_SECRET_" in text_first, "плейсхолдеры SECRET присутствуют")
+    check("__MASK_TERM_" in text_first, "плейсхолдеры TERM присутствуют")
+    check("__MASK_TOKEN_" in text_first, "плейсхолдеры TOKEN присутствуют")
+
+    print("\n[3] Заголовок и пути")
+    check("## Project tree r100m01:" in text_first, "заголовок содержит только имя каталога")
+    check(str(base) not in text_first, "абсолютный путь не попал в контекст")
+    check("### r100m01/app/settings.py" in text_first, "путь файла относительный и POSIX")
+    check(without_meta(text_first).lstrip("\n").startswith("ТЕСТОВЫЙ ПРОМПТ"), "промпт идёт сразу после служебной строки")
+
+    print("\n[4] Повторный запуск даёт идентичный результат")
+    check(run(base) == 0, "повторный запуск успешен")
+    text_second = latest_output(base).read_text(encoding="utf-8")
+    check(
+        without_meta(text_first) == without_meta(text_second),
+        "контекст совпадает с первым запуском (кроме даты и времени)",
+    )
+
+    print("\n[4a] Явный --output внутри проекта не попадает в следующий контекст")
+    custom = base / "context.md"
+    for _ in range(2):
+        main(["md", "--base", str(base), "--output", "context.md"])
+    check(custom.exists(), "контекст записан по явному пути")
+    check("### r100m01/context.md" not in custom.read_text(encoding="utf-8"), "выходной файл исключён")
+    custom.unlink()
+
+    print("\n[5] Обратимость")
+    mask_map = MaskMap.load(get_mask_map_path(base))
+    original = (base / "app" / "settings.py").read_text(encoding="utf-8")
+    term_rules = compile_term_rules(["~ProjectX"])
+    masked, _ = mask_text(original, mask_map, term_rules)
+    check(masked != original, "текст изменился после маскирования")
+    check(unmask_text(masked, mask_map) == original, "unmask_text восстановил исходный текст")
+
+    print("\n[6] Идемпотентность")
+    twice, _ = mask_text(masked, mask_map, term_rules)
+    check(twice == masked, "повторное маскирование ничего не меняет")
+
+    print("\n[7] Регистр терминов сохраняется")
+    sample = "ProjectX projectx PROJECTX"
+    masked_sample, _ = mask_text(sample, mask_map, term_rules)
+    check(unmask_text(masked_sample, mask_map) == sample, "регистр восстановлен точно")
+
+    print("\n[8] Остановка на файле в неверной кодировке")
+    (base / "app" / "legacy.py").write_bytes(b"# \xff\xfe binary garbage\n")
+    check(run(base) == 1, "генерация остановлена с кодом 1")
+
+    print("\n[8a] Снятие глобального правила через «!» в проекте")
+    (base / "app" / "legacy.py").unlink()
+    config_path = get_project_config_path(base)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            'terms = ["~ProjectX"]', 'terms = ["~ProjectX", "!~AcmeCorp"]'
+        ),
+        encoding="utf-8",
+    )
+    check(run(base) == 0, "запуск со снятым правилом успешен")
+    check(
+        "AcmeCorp" in latest_output(base).read_text(encoding="utf-8"),
+        "глобальный термин снят в проекте",
+    )
+
+    print("\n[8c] Неиспользуемые записи удаляются из карты")
+    temp_file = base / "app" / "temp.py"
+    temp_file.write_text('password = "temporary-secret"\n', encoding="utf-8")
+    check(run(base) == 0, "запуск с временным секретом успешен")
+    before = MaskMap.load(get_mask_map_path(base))
+    check("temporary-secret" in before.entries.values(), "временный секрет попал в карту")
+    temp_file.unlink()
+    check(run(base) == 0, "запуск после удаления файла успешен")
+    after = MaskMap.load(get_mask_map_path(base))
+    check("temporary-secret" not in after.entries.values(), "неиспользуемая запись удалена")
+    check(after.counters == before.counters, "счётчики не уменьшились")
+    kept = {k: v for k, v in before.entries.items() if v != "temporary-secret"}
+    check(after.entries == kept, "плейсхолдеры остальных значений не изменились")
+
+    print("\n[8b] Ошибка в config.toml")
+    config_path.write_text("[unknown]\nx = 1\n", encoding="utf-8")
+    check(run(base) == 1, "неизвестный раздел останавливает генерацию")
+
+    print("\n[9] Карта маскирования лежит внутри .repoport")
+    check(get_mask_map_path(base).exists(), "mask_map.json создан")
+    check(get_mask_map_path(base).parent.name == ".repoport", "карта внутри .repoport")
+
+    print("\n[10] Утечки и ложные срабатывания маскирования")
+    check_leaks_and_false_positives()
+
+    print("\n[11] Восстановление проекта из контекста")
+    check_restore_roundtrip(tmp)
+
+    print("\n[12] Перенос изменений А → Б → А")
+    check_sync_cycle(tmp)
+
+    print("\n[12a] Последовательные diff без маскирования на Б")
+    check_unmasked_sync_cycle(tmp)
+
+    print("\n[13] ФИО: маскирование, восстановление и перенос")
+    check_persons_cycle(tmp)
+
+    shutil.rmtree(tmp)
+
+    print()
+    if FAILURES:
+        print(f"ПРОВАЛЕНО проверок: {len(FAILURES)}")
+        for item in FAILURES:
+            print(f"  - {item}")
+        return 1
+
+    print("Все проверки пройдены.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main_test())

@@ -1,0 +1,87 @@
+"""Тесты формата контекста и безопасного восстановления проекта."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from repoport.collector import CollectedFile, ProjectSnapshot, TreeNode  # noqa: E402
+from repoport.render_md import render_markdown  # noqa: E402
+from repoport.restore import (  # noqa: E402
+    DestinationNotEmptyError,
+    UnsafePathError,
+    parse_context,
+    restore_project,
+    safe_target,
+)
+
+
+class RestoreTest(unittest.TestCase):
+    """Проверки разбора и записи Markdown-контекста."""
+
+    def test_roundtrip_preserves_text(self) -> None:
+        files = (
+            CollectedFile("app/crlf.py", "a = 1\r\nb = 2\r\n"),
+            CollectedFile("app/noeol.py", "x = 1"),
+            CollectedFile("empty.md", ""),
+            CollectedFile("docs/fences.md", "````python\nprint(1)\n````\n"),
+        )
+        tree = (
+            TreeNode(
+                "app",
+                True,
+                (TreeNode("crlf.py", False), TreeNode("noeol.py", False)),
+            ),
+            TreeNode("docs", True, (TreeNode("fences.md", False),)),
+            TreeNode("empty.md", False),
+        )
+        snapshot = ProjectSnapshot(root_name="proj", tree=tree, files=files)
+        content = render_markdown(snapshot, meta={"id": "abc123"})
+
+        parsed = parse_context(content)
+
+        self.assertEqual(parsed.context_id, "abc123")
+        self.assertEqual(
+            [(file.rel_path, file.text) for file in parsed.files],
+            [(file.rel_path, file.text) for file in files],
+        )
+
+    def test_legacy_russian_headers(self) -> None:
+        parsed = parse_context(
+            "## Древо проекта p:\n\n```text\n└── a.py\n```\n\n"
+            "## Содержимое файлов:\n\n### p/a.py\n\n```python\nx = 1\n```\n"
+        )
+        self.assertEqual(parsed.files[0].text, "x = 1\n")
+
+    def test_unsafe_paths_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp)
+            for rel_path in ("../x.py", "/tmp/x.py", "..\\x.py", "C:/x.py", "a//x.py"):
+                with self.subTest(rel_path=rel_path):
+                    with self.assertRaises(UnsafePathError):
+                        safe_target(destination, rel_path)
+
+    def test_nonempty_destination_requires_force(self) -> None:
+        parsed = parse_context(
+            "## Project tree p:\n\n```text\n└── a.py\n```\n\n"
+            "## File contents:\n\n### p/a.py\n\n```python\nx = 1\n```\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp)
+            (destination / "keep.txt").write_text("keep", encoding="utf-8")
+            with self.assertRaises(DestinationNotEmptyError):
+                restore_project(parsed, destination)
+
+            report = restore_project(parsed, destination, force=True)
+
+            self.assertEqual(report.written, 1)
+            self.assertEqual((destination / "a.py").read_text(encoding="utf-8"), "x = 1\n")
+            self.assertEqual((destination / "keep.txt").read_text(encoding="utf-8"), "keep")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -15,6 +15,7 @@ else:  # pragma: no cover - ветка для Python 3.9 и 3.10
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from repoport import (  # noqa: E402
+    CLI_ALIASES,
     CONFIG_DIR_NAME,
     PACKAGE_NAME,
     PROJECT_NAME,
@@ -33,9 +34,13 @@ class IdentityTest(unittest.TestCase):
         raw = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
 
         self.assertEqual(raw["project"]["name"], PROJECT_NAME)
+        entrypoint = f"{PACKAGE_NAME}.cli:main"
         self.assertEqual(
             raw["project"]["scripts"],
-            {PROJECT_NAME: f"{PACKAGE_NAME}.cli:main"},
+            {
+                PROJECT_NAME: entrypoint,
+                **{alias: entrypoint for alias in CLI_ALIASES},
+            },
         )
         self.assertEqual(
             raw["tool"]["poetry"]["packages"],

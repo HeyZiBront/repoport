@@ -34,6 +34,7 @@ Changelog = "https://github.com/HeyZiBront/repoport/blob/main/CHANGELOG.md"
 
 [project.scripts]
 repoport = "repoport.cli:main"
+rp = "repoport.cli:main"
 
 [tool.poetry]
 packages = [{ include = "repoport" }]

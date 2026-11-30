@@ -39,10 +39,10 @@ from repoport.project.config import (
     get_project_config_path,
     init_global,
     init_project,
-    load_prompt_header,
     load_settings,
 )
 from repoport.project.ignores import FileFilter
+from repoport.project.prompts import DEFAULT_PROMPT_NAME, PromptError, load_prompt_header
 from repoport.project.scanner import (
     SCAN_SIZE_WARNING_BYTES,
     print_scan_summary,
@@ -258,11 +258,14 @@ def command_md(args: argparse.Namespace) -> int:
         restore_info = load_restore_info(base_dir)
         pending = load_pending(base_dir)
         settings = load_settings(base_dir, restored=restore_info is not None)
-    except (ConfigError, StateFormatError) as error:
+        prompt_header = load_prompt_header(base_dir, args.prompt)
+    except (ConfigError, PromptError, StateFormatError) as error:
         print(f"[ОШИБКА] {error}", file=sys.stderr)
         return EXIT_ERROR
 
-    if not (get_config_dir(base_dir) / PROMPT_FILE_NAME).exists():
+    if args.prompt in ("", DEFAULT_PROMPT_NAME) and not (
+        get_config_dir(base_dir) / PROMPT_FILE_NAME
+    ).exists():
         print(
             f"[ВНИМАНИЕ] Файл {PROMPT_FILE_NAME} отсутствует — контекст будет без промпта."
         )
@@ -342,9 +345,7 @@ def command_md(args: argparse.Namespace) -> int:
     if restore_info is not None and restore_info.base:
         meta["base"] = restore_info.base
 
-    content = render_markdown(
-        masked_snapshot, prompt_header=load_prompt_header(base_dir), meta=meta
-    )
+    content = render_markdown(masked_snapshot, prompt_header=prompt_header, meta=meta)
 
     save_pending(base_dir, still_pending)
     save_snapshot(

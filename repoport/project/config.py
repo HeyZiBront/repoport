@@ -269,25 +269,6 @@ def init_global() -> Path | None:
     return None
 
 
-def load_prompt_header(base_dir: Path) -> str:
-    """
-    Загружает текст промпта из ``.repoport/prompt.md``.
-
-    Args:
-        base_dir: корень проекта.
-
-    Returns:
-        str: текст промпта с двумя переводами строки на конце,
-            либо пустая строка, если файла нет или он пуст.
-    """
-    prompt_file = get_config_dir(base_dir) / PROMPT_FILE_NAME
-    if not prompt_file.exists():
-        return ""
-
-    text = prompt_file.read_text(encoding="utf-8").strip()
-    return f"{text}\n\n" if text else ""
-
-
 # endregion
 
 

@@ -682,6 +682,26 @@ def main_test() -> int:
     check("### r100m01/context.md" not in custom.read_text(encoding="utf-8"), "выходной файл исключён")
     custom.unlink()
 
+    print("\n[4b] Выбор встроенного промпта")
+    check(
+        main(["--base", str(base), "--prompt", "rpa"]) == 0,
+        "генерация с --prompt rpa успешна",
+    )
+    rpa_text = latest_output(base).read_text(encoding="utf-8")
+    rpa_header = without_meta(rpa_text).lstrip("\n")
+    check(rpa_header.startswith("# Роль\n"), "RPA-промпт идёт после служебной строки")
+    check("# README — Паспорт бота" in rpa_header, "RPA-шаблон содержит структуру паспорта")
+    check("ТЕСТОВЫЙ ПРОМПТ" not in rpa_header, "стандартный промпт не смешивается с RPA")
+    check(
+        main(["--base", str(base), "--prompt", "unknown"]) == 1,
+        "неизвестный промпт останавливает генерацию",
+    )
+    check(run(base) == 0, "повторная генерация без --prompt успешна")
+    check(
+        without_meta(latest_output(base).read_text(encoding="utf-8")).lstrip("\n").startswith("ТЕСТОВЫЙ ПРОМПТ"),
+        "без --prompt снова используется стандартный промпт",
+    )
+
     print("\n[5] Обратимость")
     mask_map = MaskMap.load(get_mask_map_path(base))
     original = (base / "app" / "settings.py").read_text(encoding="utf-8")

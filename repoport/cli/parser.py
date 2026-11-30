@@ -34,6 +34,8 @@ HELP_EPILOG = f"""\
     {PROJECT_NAME}
         2-й запуск: записывает {CONFIG_DIR_NAME}/context.md (дата и время — в первой строке)
     {PROJECT_NAME} md --base ~/Projects/my-app --output ~/Desktop/context.md
+    {PROJECT_NAME} --prompt rpa
+        Использовать встроенный промпт для паспорта RPA-бота.
 
   Восстановить проект из файла контекста:
     {PROJECT_NAME} -r ~/Downloads/context.md
@@ -209,7 +211,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     md_parser = subparsers.add_parser(
         "md",
-        usage=f"{PROJECT_NAME} md [--base ПАПКА] [--output ФАЙЛ.md]",
+        usage=f"{PROJECT_NAME} md [--base ПАПКА] [--output ФАЙЛ.md] [--prompt ИМЯ]",
         add_help=False,
         formatter_class=_HelpFormatter,
         help="Собрать файл контекста (команда по умолчанию).",
@@ -230,6 +232,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             f"Выходной файл. По умолчанию: {CONFIG_DIR_NAME}/{DEFAULT_OUTPUT_FILE_NAME}\n"
             "(перезаписывается при каждой генерации)."
+        ),
+    )
+    md_parser.add_argument(
+        "--prompt",
+        type=str,
+        default="",
+        metavar="ИМЯ",
+        help=(
+            "Промпт в начале контекста: default, rpa или имя из\n"
+            f"{CONFIG_DIR_NAME}/prompts/. По умолчанию: {CONFIG_DIR_NAME}/prompt.md."
         ),
     )
     _add_help_flag(md_parser)

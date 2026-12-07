@@ -42,6 +42,7 @@ class ApplyReport:
         files_changed: количество изменённых файлов.
         replacements: количество подставленных значений.
         applied: плейсхолдеры, значения которых подставлены.
+        filled: заполненные плейсхолдеры и файлы, в которых выполнена подстановка.
         unfilled: незаполненные ожидающие плейсхолдеры → первый файл.
         unknown: плейсхолдеры, которых нет в карте → первый файл.
     """
@@ -49,6 +50,7 @@ class ApplyReport:
     files_changed: int = 0
     replacements: int = 0
     applied: set[str] = field(default_factory=set)
+    filled: set[tuple[str, str]] = field(default_factory=set)
     unfilled: dict[str, str] = field(default_factory=dict)
     unknown: dict[str, str] = field(default_factory=dict)
 
@@ -101,6 +103,8 @@ def apply_mask_map(
                 report.unknown.setdefault(placeholder, file.rel_path)
             elif mask_map.original_for(placeholder) is None:
                 report.unfilled.setdefault(placeholder, file.rel_path)
+            else:
+                report.filled.add((placeholder, file.rel_path))
 
         new_text = PLACEHOLDER_RE.sub(replace, file.text)
         if new_text != file.text:

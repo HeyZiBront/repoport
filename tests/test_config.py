@@ -55,6 +55,21 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(settings.ignore_rules, frozenset({"global-dir", "local-dir"}))
         self.assertEqual(settings.mask_terms, ("~Company",))
 
+    def test_urls_ignore_merge_and_removal(self) -> None:
+        self.assertEqual(load_settings(self.project).mask_urls_ignore, ())
+        self.write(
+            self.tmp / "global" / "config.toml",
+            '[mask]\nurls_ignore = ["localhost", "*.example"]\n',
+        )
+        self.write(
+            self.project / CONFIG_DIR_NAME / "config.toml",
+            '[mask]\nurls_ignore = ["https://a.example/x", "!*.example"]\n',
+        )
+
+        settings = load_settings(self.project)
+
+        self.assertEqual(settings.mask_urls_ignore, ("https://a.example/x", "localhost"))
+
     def test_invalid_flag_is_rejected(self) -> None:
         self.write(
             self.project / CONFIG_DIR_NAME / "config.toml",

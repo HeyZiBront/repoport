@@ -40,6 +40,8 @@ CONFIG_FILE_NAME = "config.toml"
 PROMPT_FILE_NAME = "prompt.md"
 AGENTS_FILE_NAME = "AGENTS.md"
 AGENTS_PROMPT_FILE_NAME = "agents_prompt.md"
+GITIGNORE_FILE_NAME = ".gitignore"
+GITIGNORE_RESOURCE_NAME = "gitignore.txt"
 MASK_MAP_FILE_NAME = "mask_map.json"
 #: Результат генерации; перезаписывается при каждом запуске. Дата и время
 #: генерации записываются в первую строку файла.
@@ -256,6 +258,22 @@ def init_agents_md(base_dir: Path) -> Path | None:
     """
     target = base_dir / AGENTS_FILE_NAME
     if _write_if_missing(target, read_default_text(AGENTS_PROMPT_FILE_NAME)):
+        return target
+    return None
+
+
+def init_gitignore(base_dir: Path) -> Path | None:
+    """
+    Создаёт ``.gitignore`` с типовыми записями, если файла ещё нет.
+
+    Args:
+        base_dir: корень восстановленного проекта.
+
+    Returns:
+        Path | None: путь к созданному файлу либо None, если файл уже был.
+    """
+    target = base_dir / GITIGNORE_FILE_NAME
+    if _write_if_missing(target, read_default_text(GITIGNORE_RESOURCE_NAME)):
         return target
     return None
 

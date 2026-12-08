@@ -155,6 +155,7 @@ def _mask_snapshot(
     pending: set[str],
     person_rule: PersonRule | None = None,
     url_ignore: UrlIgnoreRule | None = None,
+    secret_ignore: frozenset[str] | None = None,
 ) -> tuple[ProjectSnapshot, MaskingStats, set[str]]:
     """
     Применяет маскирование к содержимому файлов снимка.
@@ -175,6 +176,7 @@ def _mask_snapshot(
         pending: плейсхолдеры, ожидающие заполнения.
         person_rule: настройки маскирования ФИО (None — ФИО не маскируются).
         url_ignore: белый список URL, которые не маскируются.
+        secret_ignore: значения, которые не считаются секретами.
 
     Returns:
         tuple: замаскированный снимок, статистика и ожидающие плейсхолдеры,
@@ -192,7 +194,7 @@ def _mask_snapshot(
             mask_map.mark_used(existing)
         escaped = escape_literal_placeholders(file.text, mask_map, pending, stats)
         masked_text, _ = mask_text(
-            escaped, mask_map, term_rules, stats, person_rule, url_ignore
+            escaped, mask_map, term_rules, stats, person_rule, url_ignore, secret_ignore
         )
         masked_files.append(CollectedFile(rel_path=file.rel_path, text=masked_text))
 
@@ -318,7 +320,13 @@ def command_md(args: argparse.Namespace) -> int:
         )
         url_ignore = compile_url_ignore(settings.mask_urls_ignore)
         masked_snapshot, stats, still_pending = _mask_snapshot(
-            snapshot, mask_map, settings.mask_terms, pending, person_rule, url_ignore
+            snapshot,
+            mask_map,
+            settings.mask_terms,
+            pending,
+            person_rule,
+            url_ignore,
+            secret_ignore=frozenset(settings.mask_secrets_ignore),
         )
         # Карта сохраняется раньше контекста: иначе при сбое записи карты
         # в контексте окажутся плейсхолдеры, которые нельзя восстановить.

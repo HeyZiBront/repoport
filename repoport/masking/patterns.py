@@ -96,31 +96,36 @@ def _is_reference(value: str) -> bool:
     return value.startswith(_TEMPLATE_PREFIXES)
 
 
-def accept_secret_value(match: re.Match[str], value: str) -> bool:
+def _is_dotted_identifier(value: str) -> bool:
+    """
+    Проверяет, что значение — цепочка идентификаторов минимум с одной точкой.
+
+    Args:
+        value: найденное значение.
+
+    Returns:
+        bool: True для цепочек вида ``config.X`` и ``a.b.c``.
+    """
+    return "." in value and _IDENTIFIER_CHAIN_RE.fullmatch(value) is not None
+
+
+def _accept_secret_value_impl(
+    match: re.Match[str], value: str, skip_dotted: bool
+) -> bool:
     """
     Решает, является ли значение пары «ключ — значение» секретом.
-
-    Не маскируются:
-    - шаблоны и подстановки (``${DB_PASSWORD}``, ``{token}``);
-    - значение, равное самому ключевому слову (``KIND_TOKEN = "TOKEN"``),
-      и многоточие (``{"password": "..."}``);
-    - для значений без кавычек:
-      - ключевые слова Python (``"sasl": if …``, ``password: raise``);
-      - имена типов и литералы (``password: str``, ``token = None``);
-      - вызов функции целиком (``sasl_password=role_secrets.get("x"),``);
-      - вызовы и обращения по индексу (``get_password()``, ``os.environ[...]``);
-      - переменная, названная так же, как ключ
-        (``{"password": password}``, ``token=self.token``,
-        ``password=settings.DB_PASSWORD``).
 
     Args:
         match: совпадение правила (должно содержать группы ``kw`` и ``bare``).
         value: найденное значение.
+        skip_dotted: пропускать ли точечные цепочки идентификаторов без кавычек.
 
     Returns:
         bool: True, если значение нужно маскировать.
     """
     if _is_reference(value):
+        return False
+    if "{" in value or "}" in value:
         return False
 
     keyword = match.group("kw").casefold()
@@ -129,6 +134,9 @@ def accept_secret_value(match: re.Match[str], value: str) -> bool:
 
     if match.group("bare") is None:
         return True
+
+    if skip_dotted and _is_dotted_identifier(value):
+        return False
 
     if value.casefold() in _NON_SECRET_WORDS or iskeyword(value):
         return False
@@ -141,17 +149,64 @@ def accept_secret_value(match: re.Match[str], value: str) -> bool:
         return False
 
     if _IDENTIFIER_CHAIN_RE.fullmatch(value):
+        keyword_forms = (keyword, keyword + "_key", keyword + "-key")
         last = value.rsplit(".", 1)[-1].casefold()
-        if last == keyword or last.endswith(("_" + keyword, "-" + keyword)):
+        if last in keyword_forms or any(
+            last.endswith(("_" + form, "-" + form)) for form in keyword_forms
+        ):
             return False
 
     return True
 
 
+def accept_secret_value(match: re.Match[str], value: str) -> bool:
+    """
+    Решает, является ли значение в коде парой «ключ — значение» с секретом.
+
+    Не маскируются:
+    - шаблоны, подстановки и значения с фигурными скобками;
+    - значение, равное самому ключевому слову (``KIND_TOKEN = "TOKEN"``),
+      и многоточие (``{"password": "..."}``);
+    - для значений без кавычек:
+      - точечные цепочки идентификаторов (``config.SECRET_KEY``);
+      - ключевые слова Python (``"sasl": if …``, ``password: raise``);
+      - имена типов и литералы (``password: str``, ``token = None``);
+      - вызов функции целиком (``sasl_password=role_secrets.get("x"),``);
+      - вызовы и обращения по индексу (``get_password()``, ``os.environ[...]``);
+      - переменная, названная так же, как ключ
+        (``{"password": password}``, ``token=self.token``,
+        ``SECRET_KEY = secret_key``).
+
+    Args:
+        match: совпадение правила (должно содержать группы ``kw`` и ``bare``).
+        value: найденное значение.
+
+    Returns:
+        bool: True, если значение нужно маскировать.
+    """
+    return _accept_secret_value_impl(match, value, skip_dotted=True)
+
+
+def accept_env_secret_value(match: re.Match[str], value: str) -> bool:
+    """
+    Решает, является ли значение строки .env секретом.
+
+    Точечные значения маскируются, остальные проверки общие с кодом.
+
+    Args:
+        match: совпадение правила (должно содержать группы ``kw`` и ``bare``).
+        value: найденное значение.
+
+    Returns:
+        bool: True, если значение нужно маскировать.
+    """
+    return _accept_secret_value_impl(match, value, skip_dotted=False)
+
+
 def accept_url(match: re.Match[str], value: str) -> bool:
     """
-    Фильтр для URL: пропускает шаблоны, в которых хост подставляется
-    (``f"https://{host}/api"``, ``http://${HOST}:8080``).
+    Фильтр для URL: пропускает шаблоны в хосте или порте
+    (``f"https://{host}/api"``, ``http://127.0.0.1:{args.port}``).
 
     Args:
         match: совпадение правила.
@@ -160,13 +215,18 @@ def accept_url(match: re.Match[str], value: str) -> bool:
     Returns:
         bool: True, если URL нужно маскировать.
     """
-    _, _, rest = value.partition("://")
+    rest = value.partition("://")[2]
+    authority = rest
+    for delimiter in "/?#":
+        authority = authority.split(delimiter, 1)[0]
+    if "{" in authority or "}" in authority:
+        return False
     return not _is_reference(rest)
 
 
 def accept_header_value(match: re.Match[str], value: str) -> bool:
     """
-    Фильтр для значений заголовков: пропускает шаблоны вида ``{token}``.
+    Фильтр значений заголовков: пропускает шаблоны и ссылки ``self.*``/``cls.*``.
 
     Args:
         match: совпадение правила.
@@ -175,7 +235,13 @@ def accept_header_value(match: re.Match[str], value: str) -> bool:
     Returns:
         bool: True, если значение нужно маскировать.
     """
-    return not _is_reference(value)
+    if _is_reference(value):
+        return False
+    if "{" in value or "}" in value:
+        return False
+    if value.startswith(("self.", "cls.")) and _IDENTIFIER_CHAIN_RE.fullmatch(value):
+        return False
+    return True
 
 
 # endregion
@@ -305,7 +371,7 @@ RULES: tuple[Rule, ...] = (
     Rule(kind=KIND_URL, pattern=URL_RE, accept=accept_url),
     Rule(kind=KIND_EMAIL, pattern=EMAIL_RE),
     Rule(kind=KIND_SECRET, pattern=REDIS_AUTH_RE, group="val", accept=accept_header_value),
-    Rule(kind=KIND_SECRET, pattern=ENV_SECRET_RE, group=_VALUE_GROUPS, accept=accept_secret_value),
+    Rule(kind=KIND_SECRET, pattern=ENV_SECRET_RE, group=_VALUE_GROUPS, accept=accept_env_secret_value),
     Rule(kind=KIND_SECRET, pattern=SECRET_ASSIGN_RE, group=_VALUE_GROUPS, accept=accept_secret_value),
     Rule(kind=KIND_SECRET, pattern=SECRET_COLON_RE, group=_VALUE_GROUPS, accept=accept_secret_value),
 )

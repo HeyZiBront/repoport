@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from repoport.masking.mask_map import (
     KIND_LITERAL,
     KIND_PERSON,
+    KIND_SECRET,
     KIND_TERM,
     KIND_URL,
     PLACEHOLDER_RE,
@@ -171,6 +172,7 @@ def _apply_rule(
     mask_map: MaskMap,
     stats: MaskingStats,
     url_ignore: UrlIgnoreRule | None = None,
+    secret_ignore: frozenset[str] | None = None,
 ) -> str:
     """
     Применяет одно правило автоматического маскирования.
@@ -181,6 +183,7 @@ def _apply_rule(
         mask_map: карта маскирования (пополняется при необходимости).
         stats: статистика замен.
         url_ignore: белый список URL, которые не маскируются.
+        secret_ignore: значения, которые не считаются секретами.
 
     Returns:
         str: текст после применения правила.
@@ -198,6 +201,12 @@ def _apply_rule(
         if PLACEHOLDER_RE.search(target):
             return whole
         if rule.accept is not None and not rule.accept(match, target):
+            return whole
+        if (
+            rule.kind == KIND_SECRET
+            and secret_ignore is not None
+            and target in secret_ignore
+        ):
             return whole
         if (
             rule.kind == KIND_URL
@@ -353,6 +362,7 @@ def mask_text(
     stats: MaskingStats | None = None,
     person_rule: PersonRule | None = DEFAULT_PERSON_RULE,
     url_ignore: UrlIgnoreRule | None = None,
+    secret_ignore: frozenset[str] | None = None,
 ) -> tuple[str, MaskingStats]:
     """
     Маскирует текст.
@@ -370,6 +380,7 @@ def mask_text(
         stats: накопитель статистики; создаётся новый, если не передан.
         person_rule: настройки маскирования ФИО; None — ФИО не маскируются.
         url_ignore: белый список URL, которые не маскируются.
+        secret_ignore: значения, которые не считаются секретами.
 
     Returns:
         tuple[str, MaskingStats]: замаскированный текст и статистика замен.
@@ -377,7 +388,9 @@ def mask_text(
     result_stats = stats if stats is not None else MaskingStats()
 
     for rule in RULES:
-        text = _apply_rule(text, rule, mask_map, result_stats, url_ignore)
+        text = _apply_rule(
+            text, rule, mask_map, result_stats, url_ignore, secret_ignore
+        )
 
     for term_rule in term_rules or []:
         text = _apply_term_rule(text, term_rule, mask_map, result_stats)

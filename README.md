@@ -318,6 +318,8 @@ terms = []
 persons = true
 # Фразы, которые не считаются ФИО (сравниваются с найденным целиком)
 persons_ignore = []
+# Точные URL и шаблоны хостов, которые не маскируются
+urls_ignore = []
 ```
 
 `init` создаёт файл с полным списком значений по умолчанию — его можно
@@ -404,6 +406,16 @@ __MASK_LITERAL_09__  плейсхолдер, буквально написанн
   `api_key`, `access_key`, `private_key`, `sasl`, `requirepass` — в том числе с
   префиксом (`DB_PASSWORD`, `KAFKA_SASL_PASSWORD`, `SECRET_KEY`), в `.env`,
   YAML, JSON и коде Python.
+
+Для URL можно задать белый список `[mask].urls_ignore`. Запись с `://` — точный
+URL, который сравнивается целиком с учётом регистра и без нормализации
+завершающего `/`; остальные записи — шаблоны хостов с `*` и `?`. Регистр хоста
+и порт при этом не учитываются: `localhost` оставляет без маскирования
+`http://localhost:8080` и `http://localhost:8080/api/heartbeat`, а `*.example` —
+`https://stack.example/r100` и `https://session-keeper.example/stack/R100M01`.
+Запись `example.com` покрывает только сам хост, а `*.example.com` — поддомены,
+но не голый `example.com`. Точная запись
+`http://localhost:8080/api/heartbeat` оставляет без маскирования только этот URL.
 
 Не маскируются конструкции, которые только похожи на секрет: аннотации типов
 (`password: str`), обращения к окружению и вызовы (`os.environ["TOKEN"]`,

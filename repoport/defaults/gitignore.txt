@@ -1,0 +1,14 @@
+.repoport
+.venv
+.idea
+.vscode
+.DS_Store
+__pycache__
+venv
+.env
+dist
+build
+*.egg-info
+.mypy_cache
+.pytest_cache
+.ruff_cache

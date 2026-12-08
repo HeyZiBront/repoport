@@ -129,6 +129,7 @@ MUST_MASK: tuple[tuple[str, str], ...] = (
     ("DB_PASSWORD=crlf-secret\r\nOTHER=1\r\n", "crlf-secret"),
     ("redis:\r\n  password: yaml-crlf\r\n", "yaml-crlf"),
     ("    environment:\n      - KAFKA_PASSWORD=compose-secret\n", "compose-secret"),
+    ("DB_PASSWORD=abc.def", "abc.def"),
 )
 
 #: Строки, которые маскирование не должно трогать.
@@ -150,6 +151,11 @@ MUST_KEEP: tuple[str, ...] = (
     '        sasl_password=_get_first_non_empty_str(raw_target, "sasl.password", "sasl_password"),\r\n',
     'match kind:\n    case "password": return None\n',
     "requirepass = settings.requirepass\n",
+    "token = config.SECRET_KEY",
+    "SECRET_KEY = secret_key",
+    'headers = {"PRIVATE-TOKEN": self._token}',
+    'url = f"http://127.0.0.1:{args.port}"',
+    'token = "path={self._root_path"',
 )
 
 
@@ -201,6 +207,13 @@ def check_leaks_and_false_positives() -> None:
         "URL вне белого списка заменён плейсхолдером",
     )
     check(unmask_text(masked, mask_map) == text, "белый список URL сохраняет обратимость")
+
+    masked, _ = mask_text(
+        'password = "Пароль"', mask_map, secret_ignore=frozenset({"Пароль"})
+    )
+    check(masked == 'password = "Пароль"', "secrets_ignore оставляет значение как есть")
+    masked, _ = mask_text('password = "Пароль"', mask_map)
+    check(masked != 'password = "Пароль"', "без secrets_ignore значение маскируется")
 
 
 #: Файлы, неудобные для переноса через markdown: (путь, байты).

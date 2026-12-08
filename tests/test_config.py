@@ -70,6 +70,21 @@ class SettingsTest(unittest.TestCase):
 
         self.assertEqual(settings.mask_urls_ignore, ("https://a.example/x", "localhost"))
 
+    def test_secrets_ignore_merge_and_removal(self) -> None:
+        self.assertEqual(load_settings(self.project).mask_secrets_ignore, ())
+        self.write(
+            self.tmp / "global" / "config.toml",
+            '[mask]\nsecrets_ignore = ["Пароль", "demo"]\n',
+        )
+        self.write(
+            self.project / CONFIG_DIR_NAME / "config.toml",
+            '[mask]\nsecrets_ignore = ["значение", "!demo"]\n',
+        )
+
+        settings = load_settings(self.project)
+
+        self.assertEqual(settings.mask_secrets_ignore, ("значение", "Пароль"))
+
     def test_invalid_flag_is_rejected(self) -> None:
         self.write(
             self.project / CONFIG_DIR_NAME / "config.toml",

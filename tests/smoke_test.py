@@ -253,6 +253,12 @@ def check_restore_roundtrip(tmp: Path) -> None:
         agents_path.is_file() and agents_path.read_text(encoding="utf-8") == read_default_text("agents_prompt.md"),
         "при restore создан AGENTS.md с отдельным промптом для агентов",
     )
+    gitignore_path = dest / ".gitignore"
+    check(
+        gitignore_path.is_file()
+        and gitignore_path.read_text(encoding="utf-8") == read_default_text("gitignore.txt"),
+        "при restore создан .gitignore с типовыми записями",
+    )
     for rel_path, data in TRICKY_FILES:
         restored = dest / rel_path
         check(restored.exists() and restored.read_bytes() == data, f"побайтово совпадает: {rel_path}")
@@ -312,6 +318,7 @@ def check_restore_roundtrip(tmp: Path) -> None:
     )
 
     agents_path.write_text("# Custom agents\n", encoding="utf-8")
+    gitignore_path.write_text("# Custom gitignore\n", encoding="utf-8")
     check(
         main(["-r", str(context), "--dest", str(dest), "--force"]) == 0,
         "повторный restore с --force завершился успешно",
@@ -319,6 +326,10 @@ def check_restore_roundtrip(tmp: Path) -> None:
     check(
         agents_path.read_text(encoding="utf-8") == "# Custom agents\n",
         "существующий AGENTS.md не перезаписан",
+    )
+    check(
+        gitignore_path.read_text(encoding="utf-8") == "# Custom gitignore\n",
+        "существующий .gitignore не перезаписан",
     )
 
     map_path.write_text('{"format_version": 1, "entries": {"__MASK_URL_01__": "C:\\x"}}', encoding="utf-8")

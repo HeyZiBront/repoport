@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from repoport.context.parser import parse_context  # noqa: E402
 from repoport.context.render import render_markdown  # noqa: E402
 from repoport.project.collector import CollectedFile, ProjectSnapshot, TreeNode  # noqa: E402
+from repoport.project.config import init_gitignore, read_default_text  # noqa: E402
 from repoport.transfer.paths import UnsafePathError, safe_target  # noqa: E402
 from repoport.transfer.restore import DestinationNotEmptyError, restore_project  # noqa: E402
 
@@ -77,6 +78,75 @@ class RestoreTest(unittest.TestCase):
             self.assertEqual(report.written, 1)
             self.assertEqual((destination / "a.py").read_text(encoding="utf-8"), "x = 1\n")
             self.assertEqual((destination / "keep.txt").read_text(encoding="utf-8"), "keep")
+
+
+class GitignoreInitTest(unittest.TestCase):
+    """Проверки создания типового .gitignore."""
+
+    def test_default_resource_content(self) -> None:
+        expected = (
+            ".repoport\n"
+            ".venv\n"
+            ".idea\n"
+            ".vscode\n"
+            ".DS_Store\n"
+            "__pycache__\n"
+            "venv\n"
+            ".env\n"
+            "dist\n"
+            "build\n"
+            "*.egg-info\n"
+            ".mypy_cache\n"
+            ".pytest_cache\n"
+            ".ruff_cache\n"
+        )
+        content = read_default_text("gitignore.txt")
+
+        self.assertEqual(content, expected)
+        self.assertEqual(
+            content.splitlines(),
+            [
+                ".repoport",
+                ".venv",
+                ".idea",
+                ".vscode",
+                ".DS_Store",
+                "__pycache__",
+                "venv",
+                ".env",
+                "dist",
+                "build",
+                "*.egg-info",
+                ".mypy_cache",
+                ".pytest_cache",
+                ".ruff_cache",
+            ],
+        )
+
+    def test_creates_default_gitignore(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            target = dest / ".gitignore"
+
+            self.assertEqual(init_gitignore(dest), target)
+            self.assertTrue(target.is_file())
+            self.assertEqual(
+                target.read_text(encoding="utf-8"),
+                read_default_text("gitignore.txt"),
+            )
+
+    def test_existing_gitignore_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            target = dest / ".gitignore"
+            target.write_text("# Custom\n", encoding="utf-8")
+
+            self.assertIsNone(init_gitignore(dest))
+            self.assertEqual(target.read_text(encoding="utf-8"), "# Custom\n")
+
+            target.unlink()
+            self.assertEqual(init_gitignore(dest), target)
+            self.assertIsNone(init_gitignore(dest))
 
 
 if __name__ == "__main__":

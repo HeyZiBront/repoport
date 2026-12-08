@@ -103,6 +103,13 @@ def command_apply(args: argparse.Namespace) -> int:
     elif not report.unfilled and not report.unknown:
         print("[i] Ожидающих плейсхолдеров в файлах проекта не найдено.")
 
+    if report.filled:
+        print(
+            f"[i] Заполнено из {map_path.name}: {len(report.applied)} — подставлены в файлах:"
+        )
+        for placeholder, rel_path in sorted(report.filled):
+            print(f"   {placeholder}  ({rel_path})")
+
     if report.unfilled:
         print(
             f"[i] Не заполнено в {map_path.name}: {len(report.unfilled)} — остались в файлах:"

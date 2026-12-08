@@ -1,9 +1,11 @@
-.idea
 __pycache__
+.role-input.txt
+.DS_Store
+.idea
 .vscode
 .venv
 .env
 .repoport
 venv
-.DS_Store
 dist
+docs

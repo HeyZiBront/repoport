@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from repoport import CONFIG_DIR_NAME, PROJECT_NAME
 from repoport.cli import _configure_utf8_output, main
 from repoport.context.parser import parse_context
-from repoport.masking import MaskMap, compile_term_rules, mask_text, unmask_text
+from repoport.masking import MaskMap, compile_term_rules, compile_url_ignore, mask_text, unmask_text
 from repoport.project.config import (
     DEFAULT_OUTPUT_FILE_NAME,
     GLOBAL_CONFIG_DIR_ENV,
@@ -184,6 +184,23 @@ def check_leaks_and_false_positives() -> None:
         mask_map.placeholder_for("SECRET", "prod-secret") in masked,
         "значение без кавычек не захватывает литерал \\n",
     )
+
+    text = 'см. https://stack.example/r100 и http://localhost:8080/api/heartbeat, а также https://secret.internal/x'
+    masked, _ = mask_text(
+        text,
+        mask_map,
+        url_ignore=compile_url_ignore(["*.example", "localhost"]),
+    )
+    check(
+        "https://stack.example/r100" in masked
+        and "http://localhost:8080/api/heartbeat" in masked,
+        "URL из белого списка остаются как есть",
+    )
+    check(
+        "secret.internal" not in masked and "__MASK_URL_" in masked,
+        "URL вне белого списка заменён плейсхолдером",
+    )
+    check(unmask_text(masked, mask_map) == text, "белый список URL сохраняет обратимость")
 
 
 #: Файлы, неудобные для переноса через markdown: (путь, байты).

@@ -24,12 +24,14 @@ from repoport.masking.mask_map import (
     KIND_LITERAL,
     KIND_PERSON,
     KIND_TERM,
+    KIND_URL,
     PLACEHOLDER_RE,
     MaskMap,
 )
 from repoport.masking.patterns import RULES, Rule
 from repoport.masking.person_fields import find_person_field_spans
 from repoport.masking.persons import find_person_spans, normalize_ignore_list, normalize_phrase
+from repoport.masking.url_ignore import UrlIgnoreRule, is_url_ignored
 
 #: Префикс, включающий режим подстроки для пользовательского термина.
 SUBSTRING_PREFIX = "~"
@@ -163,7 +165,13 @@ def _pick_group(match: re.Match[str], group: int | str | tuple[str, ...]) -> int
     return None
 
 
-def _apply_rule(text: str, rule: Rule, mask_map: MaskMap, stats: MaskingStats) -> str:
+def _apply_rule(
+    text: str,
+    rule: Rule,
+    mask_map: MaskMap,
+    stats: MaskingStats,
+    url_ignore: UrlIgnoreRule | None = None,
+) -> str:
     """
     Применяет одно правило автоматического маскирования.
 
@@ -172,6 +180,7 @@ def _apply_rule(text: str, rule: Rule, mask_map: MaskMap, stats: MaskingStats) -
         rule: правило маскирования.
         mask_map: карта маскирования (пополняется при необходимости).
         stats: статистика замен.
+        url_ignore: белый список URL, которые не маскируются.
 
     Returns:
         str: текст после применения правила.
@@ -189,6 +198,12 @@ def _apply_rule(text: str, rule: Rule, mask_map: MaskMap, stats: MaskingStats) -
         if PLACEHOLDER_RE.search(target):
             return whole
         if rule.accept is not None and not rule.accept(match, target):
+            return whole
+        if (
+            rule.kind == KIND_URL
+            and url_ignore is not None
+            and is_url_ignored(target, url_ignore)
+        ):
             return whole
 
         placeholder = mask_map.placeholder_for(rule.kind, target)
@@ -337,6 +352,7 @@ def mask_text(
     term_rules: list[TermRule] | None = None,
     stats: MaskingStats | None = None,
     person_rule: PersonRule | None = DEFAULT_PERSON_RULE,
+    url_ignore: UrlIgnoreRule | None = None,
 ) -> tuple[str, MaskingStats]:
     """
     Маскирует текст.
@@ -353,6 +369,7 @@ def mask_text(
         term_rules: скомпилированные правила пользовательских терминов.
         stats: накопитель статистики; создаётся новый, если не передан.
         person_rule: настройки маскирования ФИО; None — ФИО не маскируются.
+        url_ignore: белый список URL, которые не маскируются.
 
     Returns:
         tuple[str, MaskingStats]: замаскированный текст и статистика замен.
@@ -360,7 +377,7 @@ def mask_text(
     result_stats = stats if stats is not None else MaskingStats()
 
     for rule in RULES:
-        text = _apply_rule(text, rule, mask_map, result_stats)
+        text = _apply_rule(text, rule, mask_map, result_stats, url_ignore)
 
     for term_rule in term_rules or []:
         text = _apply_term_rule(text, term_rule, mask_map, result_stats)

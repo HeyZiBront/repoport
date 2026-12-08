@@ -16,8 +16,10 @@ from repoport.masking import (
     MaskMap,
     MaskMapFormatError,
     PersonRule,
+    UrlIgnoreRule,
     compile_person_rule,
     compile_term_rules,
+    compile_url_ignore,
     mask_text,
 )
 from repoport.masking.engine import escape_literal_placeholders
@@ -152,6 +154,7 @@ def _mask_snapshot(
     mask_terms: tuple[str, ...],
     pending: set[str],
     person_rule: PersonRule | None = None,
+    url_ignore: UrlIgnoreRule | None = None,
 ) -> tuple[ProjectSnapshot, MaskingStats, set[str]]:
     """
     Применяет маскирование к содержимому файлов снимка.
@@ -171,6 +174,7 @@ def _mask_snapshot(
         mask_terms: пользовательские термины из настроек.
         pending: плейсхолдеры, ожидающие заполнения.
         person_rule: настройки маскирования ФИО (None — ФИО не маскируются).
+        url_ignore: белый список URL, которые не маскируются.
 
     Returns:
         tuple: замаскированный снимок, статистика и ожидающие плейсхолдеры,
@@ -187,7 +191,9 @@ def _mask_snapshot(
             still_pending.update(existing)
             mask_map.mark_used(existing)
         escaped = escape_literal_placeholders(file.text, mask_map, pending, stats)
-        masked_text, _ = mask_text(escaped, mask_map, term_rules, stats, person_rule)
+        masked_text, _ = mask_text(
+            escaped, mask_map, term_rules, stats, person_rule, url_ignore
+        )
         masked_files.append(CollectedFile(rel_path=file.rel_path, text=masked_text))
 
     masked_snapshot = ProjectSnapshot(
@@ -310,8 +316,9 @@ def command_md(args: argparse.Namespace) -> int:
         person_rule = compile_person_rule(
             settings.mask_persons, settings.mask_persons_ignore
         )
+        url_ignore = compile_url_ignore(settings.mask_urls_ignore)
         masked_snapshot, stats, still_pending = _mask_snapshot(
-            snapshot, mask_map, settings.mask_terms, pending, person_rule
+            snapshot, mask_map, settings.mask_terms, pending, person_rule, url_ignore
         )
         # Карта сохраняется раньше контекста: иначе при сбое записи карты
         # в контексте окажутся плейсхолдеры, которые нельзя восстановить.

@@ -9,7 +9,7 @@ from pathlib import Path
 from repoport import PROJECT_NAME
 from repoport.context.parser import ContextFormatError, load_context
 from repoport.masking import MaskMapFormatError
-from repoport.project.config import get_mask_map_path, init_agents_md
+from repoport.project.config import get_mask_map_path, init_agents_md, init_gitignore
 from repoport.transfer.paths import UnsafePathError
 from repoport.transfer.restore import (
     DestinationNotEmptyError,
@@ -56,6 +56,10 @@ def command_restore(args: argparse.Namespace) -> int:
     agents_file = init_agents_md(report.destination)
     if agents_file is not None:
         print(f"[i] Создан файл: {agents_file}")
+
+    gitignore_file = init_gitignore(report.destination)
+    if gitignore_file is not None:
+        print(f"[i] Создан файл: {gitignore_file}")
 
     try:
         total, _ = write_placeholder_template(report.destination, parsed)

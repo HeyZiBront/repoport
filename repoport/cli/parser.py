@@ -130,7 +130,9 @@ def build_parser() -> argparse.ArgumentParser:
             "Восстановить проект из файла контекста.\n"
             "Плейсхолдеры вида __MASK_URL_01__ остаются как есть,\n"
             f"для них создаётся {CONFIG_DIR_NAME}/mask_map.json с пустыми значениями.\n"
-            "Если корневого AGENTS.md нет, он создаётся с промптом для coding-агентов."
+            "Если корневого AGENTS.md нет, он создаётся с промптом для coding-агентов.\n"
+            "Если корневого .gitignore нет, он создаётся с типовыми записями\n"
+            "(.repoport, .venv, .idea, .vscode, .DS_Store, __pycache__ и др.)."
         ),
     )
     restore_group.add_argument(

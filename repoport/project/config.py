@@ -54,7 +54,7 @@ REMOVE_PREFIX = "!"
 _SCHEMA: dict[str, tuple[str, ...]] = {
     "include": ("extensions", "names"),
     "ignore": ("rules",),
-    "mask": ("enabled", "terms", "persons", "persons_ignore", "urls_ignore"),
+    "mask": ("enabled", "terms", "persons", "persons_ignore", "urls_ignore", "secrets_ignore"),
 }
 
 #: Ключи-флаги (true/false); остальные ключи — списки строк.
@@ -79,6 +79,7 @@ class Settings:
         mask_persons: маскировать ли ФИО на кириллице автоматически.
         mask_persons_ignore: фразы, которые не считаются ФИО.
         mask_urls_ignore: точные URL и шаблоны хостов, которые не маскируются.
+        mask_secrets_ignore: значения, которые не считаются секретами.
     """
 
     include_extensions: frozenset[str]
@@ -89,6 +90,7 @@ class Settings:
     mask_persons: bool = True
     mask_persons_ignore: tuple[str, ...] = ()
     mask_urls_ignore: tuple[str, ...] = ()
+    mask_secrets_ignore: tuple[str, ...] = ()
 
 
 # region Пути
@@ -446,6 +448,7 @@ def load_settings(base_dir: Path, use_global: bool = True, restored: bool = Fals
         mask_persons=flag("mask", "persons"),
         mask_persons_ignore=tuple(values("mask", "persons_ignore")),
         mask_urls_ignore=tuple(values("mask", "urls_ignore")),
+        mask_secrets_ignore=tuple(values("mask", "secrets_ignore")),
     )
 
 

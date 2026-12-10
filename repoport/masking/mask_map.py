@@ -42,6 +42,7 @@ PLACEHOLDER_RE = re.compile(r"__MASK_[A-Z]+_\d+__")
 #: Типы маскируемых значений. Тип виден модели и подсказывает ей,
 #: с какими данными она имеет дело.
 KIND_URL = "URL"
+KIND_HOST = "HOST"
 KIND_EMAIL = "EMAIL"
 KIND_JWT = "JWT"
 KIND_TOKEN = "TOKEN"

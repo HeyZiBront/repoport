@@ -21,6 +21,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from repoport.masking.mask_map import (
+    KIND_HOST,
     KIND_LITERAL,
     KIND_PERSON,
     KIND_SECRET,
@@ -29,6 +30,7 @@ from repoport.masking.mask_map import (
     PLACEHOLDER_RE,
     MaskMap,
 )
+from repoport.masking.hosts import HostRule, find_host_spans
 from repoport.masking.patterns import RULES, Rule
 from repoport.masking.person_fields import find_person_field_spans
 from repoport.masking.persons import find_person_spans, normalize_ignore_list, normalize_phrase
@@ -228,6 +230,29 @@ def _apply_rule(
     return rule.pattern.sub(replace, text)
 
 
+def _apply_host_rule(
+    text: str,
+    host_rule: HostRule,
+    mask_map: MaskMap,
+    stats: MaskingStats,
+) -> str:
+    """Заменяет найденные hostname на стабильные HOST-плейсхолдеры."""
+    spans = find_host_spans(text, host_rule)
+    if not spans:
+        return text
+
+    parts: list[str] = []
+    position = 0
+    for start, end in spans:
+        found = text[start:end]
+        parts.append(text[position:start])
+        parts.append(mask_map.placeholder_for(KIND_HOST, found))
+        stats.replacements[KIND_HOST] += 1
+        position = end
+    parts.append(text[position:])
+    return "".join(parts)
+
+
 def _apply_term_rule(
     text: str,
     term_rule: TermRule,
@@ -363,15 +388,17 @@ def mask_text(
     person_rule: PersonRule | None = DEFAULT_PERSON_RULE,
     url_ignore: UrlIgnoreRule | None = None,
     secret_ignore: frozenset[str] | None = None,
+    host_rule: HostRule | None = None,
 ) -> tuple[str, MaskingStats]:
     """
     Маскирует текст.
 
     Порядок применения:
     1. автоматические правила из ``patterns.RULES`` (секреты, URL, e-mail);
-    2. пользовательские термины — раньше ФИО, чтобы явно заданные термины
+    2. hostname из ``[mask].hosts``;
+    3. пользовательские термины — раньше ФИО, чтобы явно заданные термины
        сохраняли свои плейсхолдеры ``TERM``;
-    3. ФИО на кириллице (``persons``).
+    4. ФИО на кириллице (``persons``).
 
     Args:
         text: исходный текст.
@@ -381,6 +408,7 @@ def mask_text(
         person_rule: настройки маскирования ФИО; None — ФИО не маскируются.
         url_ignore: белый список URL, которые не маскируются.
         secret_ignore: значения, которые не считаются секретами.
+        host_rule: скомпилированные шаблоны hostname; None — правило выключено.
 
     Returns:
         tuple[str, MaskingStats]: замаскированный текст и статистика замен.
@@ -391,6 +419,9 @@ def mask_text(
         text = _apply_rule(
             text, rule, mask_map, result_stats, url_ignore, secret_ignore
         )
+
+    if host_rule is not None:
+        text = _apply_host_rule(text, host_rule, mask_map, result_stats)
 
     for term_rule in term_rules or []:
         text = _apply_term_rule(text, term_rule, mask_map, result_stats)

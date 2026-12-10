@@ -31,6 +31,7 @@ from repoport.project.config import (
     get_project_config_path,
     read_default_text,
 )
+from repoport.transfer.state import sha256_text
 
 FAILURES: list[str] = []
 
@@ -392,18 +393,31 @@ def check_sync_cycle(tmp: Path) -> None:
 
     machine_b = tmp / "B" / "proj"
     check(main(["-r", str(ctx1), "--dest", str(machine_b)]) == 0, "Б: проект восстановлен")
+    restore_state = json.loads(
+        (machine_b / CONFIG_DIR_NAME / "restore.json").read_text(encoding="utf-8")
+    )
+    expected_hashes = {
+        file.rel_path: sha256_text(file.text) for file in parse_context(ctx1_text).files
+    }
+    check(restore_state.get("hashes") == expected_hashes, "Б: baseline-хеши сохранены сразу после -r")
     edit(machine_b / "app/settings.py", "TIMEOUT = 5", 'TIMEOUT = 30\nAPI_URL = "https://api.from-b.example/v2"')
     (machine_b / "app/legacy.py").unlink()
     (machine_b / "app/del_conflict.py").unlink()
     (machine_b / "app/new.py").write_text("def new():\n    return 2\n", encoding="utf-8")
     edit(machine_b / "app/conflict.py", "VALUE = 1", "VALUE = 2  # Б")
+    edit(machine_b / "app/keep.py", "KEEP = True", "KEEP = False")
+    edit(machine_b / "app/keep.py", "KEEP = False", "KEEP = True")
     run(machine_b)  # init на Б: конфиг Б по умолчанию не знает про .foo
     edit(get_project_config_path(machine_b), "enabled = false", "enabled = true")
     check(run(machine_b) == 0, "Б: новый контекст создан")
     ctx2 = latest_output(machine_b)
     ctx2_text = ctx2.read_text(encoding="utf-8")
     check(f"base={context_id}" in ctx2_text, "Б: контекст ссылается на выгрузку А")
-    check("### proj/data/table.foo" in ctx2_text, "Б: восстановленный файл вне белого списка Б не потерян")
+    check("mode=diff" in ctx2_text.split("\n", 1)[0], "Б: восстановленный проект создаёт diff")
+    check("### proj/data/table.foo" not in ctx2_text, "Б: неизменённый файл вне белого списка не попал в diff")
+    check("data/table.foo" not in ctx2_text, "Б: неизменённый файл отсутствует и в дереве diff")
+    check("### proj/app/keep.py" not in ctx2_text and "keep.py" not in ctx2_text, "Б: возврат файла к baseline исключает его из diff")
+    check("app/legacy.py" in ctx2_text and "app/del_conflict.py" in ctx2_text, "Б: удаления перечислены явно")
     check("api.from-b.example" not in ctx2_text, "Б: новое значение тоже замаскировано")
 
     edit(machine_a / "app/conflict.py", "VALUE = 1", "VALUE = 3  # А")
@@ -460,7 +474,11 @@ def check_sync_cycle(tmp: Path) -> None:
     )
     check(run(machine_b) == 0, "Б: второй diff создан в той же рабочей копии")
     ctx3 = latest_output(machine_b)
-    check(f"base={context_id}" in ctx3.read_text(encoding="utf-8"), "Б: второй diff сохраняет исходный base")
+    ctx3_text = ctx3.read_text(encoding="utf-8")
+    check(f"base={context_id}" in ctx3_text, "Б: второй diff сохраняет исходный base")
+    check("### proj/app/new.py" in ctx3_text, "Б: второй diff сохраняет новый файл из первого набора операций")
+    check("### proj/app/conflict.py" in ctx3_text, "Б: второй diff сохраняет изменение конфликтного файла")
+    check("app/legacy.py" in ctx3_text and "app/del_conflict.py" in ctx3_text, "Б: второй diff сохраняет явные удаления")
     check(main(["-s", str(ctx3), "--dest", str(machine_a)]) == 0, "А: второй diff применён")
     settings = (machine_a / "app/settings.py").read_text(encoding="utf-8")
     check("TIMEOUT = 60" in settings, "второй diff применён к актуальному снимку")
@@ -486,6 +504,35 @@ def check_sync_cycle(tmp: Path) -> None:
     )
 
 
+def check_empty_diff_cycle(tmp: Path) -> None:
+    """Пустой diff на Б и его применение как no-op на А."""
+    machine_a = tmp / "EA" / "proj"
+    machine_b = tmp / "EB" / "proj"
+    machine_a.mkdir(parents=True)
+    (machine_a / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (machine_a / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+
+    run(machine_a)
+    check(run(machine_a) == 0, "Пустой diff: исходная выгрузка создана")
+    ctx1 = latest_output(machine_a)
+    check(main(["-r", str(ctx1), "--dest", str(machine_b)]) == 0, "Пустой diff: проект восстановлен")
+    run(machine_b)
+    check(run(machine_b) == 0, "Пустой diff: генерация на Б успешна")
+
+    empty_context = latest_output(machine_b)
+    parsed = parse_context(empty_context.read_text(encoding="utf-8"))
+    check(parsed.is_diff, "Пустой diff: режим diff записан в meta")
+    check(not parsed.files and not parsed.deleted_files, "Пустой diff: нет файловых операций и удалений")
+    check(not parsed.tree_files, "Пустой diff: дерево пустое")
+
+    (machine_a / "local.py").write_text("LOCAL = True\n", encoding="utf-8")
+    before = (machine_a / "app.py").read_bytes()
+    check(main(["-s", str(empty_context), "--dest", str(machine_a)]) == 0, "Пустой diff: no-op sync успешен")
+    check((machine_a / "app.py").read_bytes() == before, "Пустой diff: содержимое файла не изменено")
+    check((machine_a / "local.py").exists(), "Пустой diff: неупомянутый файл сохранён")
+    check(main(["-s", str(empty_context), "--dest", str(machine_a)]) == 1, "Пустой diff: повторный ID отклонён")
+
+
 def check_unmasked_sync_cycle(tmp: Path) -> None:
     """Последовательные diff восстановленного проекта без нового маскирования."""
     machine_a = tmp / "UA" / "proj"
@@ -502,6 +549,7 @@ def check_unmasked_sync_cycle(tmp: Path) -> None:
     context_id = re.search(rf"<!-- {PROJECT_NAME}: .*?id=(\w+) -->", ctx1.read_text(encoding="utf-8")).group(1)
 
     check(main(["-r", str(ctx1), "--dest", str(machine_b)]) == 0, "Без маскирования Б: проект восстановлен")
+    baseline_settings = (machine_b / "app" / "settings.py").read_text(encoding="utf-8")
     run(machine_b)
     config_text = get_project_config_path(machine_b).read_text(encoding="utf-8")
     check("enabled = false" in config_text, "восстановленный конфиг отключает маскирование")
@@ -511,6 +559,7 @@ def check_unmasked_sync_cycle(tmp: Path) -> None:
         "TIMEOUT = 5",
         'TIMEOUT = 10\nAPI_URL = "https://plain.from-b.example"\nNEW_SECRET = "plain-secret"',
     )
+    (machine_b / "app" / "temporary.py").write_text("TEMPORARY = True\n", encoding="utf-8")
     check(run(machine_b) == 0, "Без маскирования Б: первый diff создан")
     ctx2 = latest_output(machine_b)
     ctx2_text = ctx2.read_text(encoding="utf-8")
@@ -523,6 +572,7 @@ def check_unmasked_sync_cycle(tmp: Path) -> None:
     check('password = "real-secret"' in settings, "исходный секрет восстановлен на А")
     check('API_URL = "https://plain.from-b.example"' in settings, "новый URL применён без -a")
     check('NEW_SECRET = "plain-secret"' in settings, "новый секрет применён без -a")
+    check((machine_a / "app" / "temporary.py").exists(), "созданный на Б файл передан на А")
     check(not (machine_a / CONFIG_DIR_NAME / "pending.json").exists(), "новые значения не требуют -a")
 
     edit(machine_b / "app" / "settings.py", "TIMEOUT = 10", "TIMEOUT = 20")
@@ -533,6 +583,22 @@ def check_unmasked_sync_cycle(tmp: Path) -> None:
     settings = (machine_a / "app" / "settings.py").read_text(encoding="utf-8")
     check("TIMEOUT = 20" in settings, "второй незамаскированный diff обновил файл")
     check('API_URL = "https://plain.from-b.example"' in settings, "значение сохранилось во втором diff")
+
+    (machine_b / "app" / "settings.py").write_text(baseline_settings, encoding="utf-8")
+    (machine_b / "app" / "temporary.py").unlink()
+    check(run(machine_b) == 0, "Без маскирования Б: diff с обратными операциями создан")
+    edit(machine_b / "app" / "settings.py", "TIMEOUT = 5", "TIMEOUT = 5\nAFTER_SKIP = True")
+    check(run(machine_b) == 0, "Без маскирования Б: следующий diff после обратных операций создан")
+    ctx5 = latest_output(machine_b)
+    ctx5_text = ctx5.read_text(encoding="utf-8")
+    check("### proj/app/settings.py" in ctx5_text, "возврат baseline-содержимого сохраняется в diff")
+    check("app/temporary.py" in ctx5_text, "удаление ранее созданного файла сохраняется в diff")
+    check(main(["-s", str(ctx5), "--dest", str(machine_a)]) == 0, "А: промежуточный diff пропущен")
+    settings = (machine_a / "app" / "settings.py").read_text(encoding="utf-8")
+    check("TIMEOUT = 5\nAFTER_SKIP = True" in settings, "последний diff применил возврат и новую правку")
+    check('password = "real-secret"' in settings, "исходный секрет сохранён после пропуска diff")
+    check("API_URL" not in settings, "прежнее изменение отменено после пропуска diff")
+    check(not (machine_a / "app" / "temporary.py").exists(), "ранее созданный файл удалён после пропуска diff")
 
 
 #: Файлы с ФИО в разных контекстах: код, docstring, комментарии, JSON, markdown.
@@ -817,6 +883,9 @@ def main_test() -> int:
 
     print("\n[12a] Последовательные diff без маскирования на Б")
     check_unmasked_sync_cycle(tmp)
+
+    print("\n[12b] Пустой diff и no-op sync")
+    check_empty_diff_cycle(tmp)
 
     print("\n[13] ФИО: маскирование, восстановление и перенос")
     check_persons_cycle(tmp)

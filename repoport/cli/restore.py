@@ -40,6 +40,14 @@ def command_restore(args: argparse.Namespace) -> int:
         print(f"[ОШИБКА] Файл {context_path} не разобран: {error}", file=sys.stderr)
         return EXIT_ERROR
 
+    if parsed.is_diff:
+        print(
+            f"[ОШИБКА] Файл {context_path} содержит diff и не может использоваться "
+            "для восстановления проекта. Используйте его с -s.",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+
     destination = Path(args.dest) if args.dest else Path.cwd() / parsed.root_name
 
     try:

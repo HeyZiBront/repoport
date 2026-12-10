@@ -14,7 +14,12 @@ from repoport.context.render import render_markdown  # noqa: E402
 from repoport.project.collector import CollectedFile, ProjectSnapshot, TreeNode  # noqa: E402
 from repoport.project.config import init_gitignore, read_default_text  # noqa: E402
 from repoport.transfer.paths import UnsafePathError, safe_target  # noqa: E402
-from repoport.transfer.restore import DestinationNotEmptyError, restore_project  # noqa: E402
+from repoport.transfer.restore import (  # noqa: E402
+    DestinationNotEmptyError,
+    restore_project,
+    write_placeholder_template,
+)
+from repoport.transfer.state import load_restore_info, sha256_text  # noqa: E402
 
 
 class RestoreTest(unittest.TestCase):
@@ -78,6 +83,71 @@ class RestoreTest(unittest.TestCase):
             self.assertEqual(report.written, 1)
             self.assertEqual((destination / "a.py").read_text(encoding="utf-8"), "x = 1\n")
             self.assertEqual((destination / "keep.txt").read_text(encoding="utf-8"), "keep")
+
+
+class RestoreBaselineTest(unittest.TestCase):
+    """Проверки baseline-хешей после полного восстановления."""
+
+    def test_restore_saves_baseline_hashes(self) -> None:
+        snapshot = ProjectSnapshot(
+            root_name="proj",
+            tree=(TreeNode("a.py", False), TreeNode("b.py", False)),
+            files=(
+                CollectedFile("a.py", "a = 1\n"),
+                CollectedFile("b.py", "b = 2"),
+            ),
+        )
+        parsed = parse_context(render_markdown(snapshot, meta={"id": "abc123"}))
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp)
+
+            restore_project(parsed, destination)
+            write_placeholder_template(destination, parsed)
+            info = load_restore_info(destination)
+
+            self.assertIsNotNone(info)
+            self.assertEqual(info.base, "abc123")
+            self.assertEqual(info.files, frozenset({"a.py", "b.py"}))
+            self.assertEqual(
+                info.hashes,
+                {"a.py": sha256_text("a = 1\n"), "b.py": sha256_text("b = 2")},
+            )
+
+    def test_forced_restore_replaces_baseline(self) -> None:
+        first = parse_context(
+            render_markdown(
+                ProjectSnapshot(
+                    root_name="proj",
+                    tree=(TreeNode("a.py", False),),
+                    files=(CollectedFile("a.py", "old\n"),),
+                ),
+                meta={"id": "first"},
+            )
+        )
+        second = parse_context(
+            render_markdown(
+                ProjectSnapshot(
+                    root_name="proj",
+                    tree=(TreeNode("b.py", False),),
+                    files=(CollectedFile("b.py", "new\n"),),
+                ),
+                meta={"id": "second"},
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp)
+            restore_project(first, destination)
+            write_placeholder_template(destination, first)
+            (destination / "outside.py").write_text("outside\n", encoding="utf-8")
+
+            restore_project(second, destination, force=True)
+            write_placeholder_template(destination, second)
+            info = load_restore_info(destination)
+
+            self.assertIsNotNone(info)
+            self.assertEqual(info.base, "second")
+            self.assertEqual(info.files, frozenset({"b.py"}))
+            self.assertEqual(info.hashes, {"b.py": sha256_text("new\n")})
 
 
 class GitignoreInitTest(unittest.TestCase):

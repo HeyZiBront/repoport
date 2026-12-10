@@ -8,9 +8,11 @@
 Свойства:
 - восстановление побайтово точное: табуляция, пустые строки в конце файла,
   ``\r\n`` и отсутствие перевода строки в конце сохраняются;
-- дерево проекта из того же файла используется для сверки: файлы, которые
-  есть в дереве, но не имеют секции (и наоборот), могут быть показаны
-  вызывающей стороной как предупреждения.
+- дерево проекта из того же файла используется для сверки: в полном контексте
+  расхождения могут быть показаны вызывающей стороной как предупреждения,
+  а в diff дерево обязано точно совпадать с файловыми секциями;
+- diff с ``mode=diff`` содержит обязательные ``id``, ``base`` и отдельный
+  раздел явных удалений.
 
 Контексты версии 1.0.0 (до появления пометки ``no-eol``) тоже читаются:
 каждый файл в них восстанавливается с одним переводом строки в конце.
@@ -23,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from repoport.context.render import (
+    DELETED_HEADER,
     FILE_HEADER_PREFIX,
     FILES_HEADER,
     META_PREFIX,
@@ -71,12 +74,14 @@ class ParsedContext:
         tree_files: пути файлов, перечисленные в дереве.
         meta: служебные данные выгрузки (``id``, ``base``); пусто для
             контекстов без служебной строки.
+        deleted_files: явно удалённые файлы diff.
     """
 
     root_name: str
     files: tuple[RestoredFile, ...]
     tree_files: frozenset[str]
     meta: dict[str, str] = field(default_factory=dict)
+    deleted_files: frozenset[str] = frozenset()
 
     @property
     def context_id(self) -> str:
@@ -87,6 +92,11 @@ class ParsedContext:
     def base_id(self) -> str:
         """Идентификатор выгрузки-основы (для контекста с машины Б) либо пустая строка."""
         return self.meta.get("base", "")
+
+    @property
+    def is_diff(self) -> bool:
+        """Возвращает True для meta mode=diff."""
+        return self.meta.get("mode") == "diff"
 
 
 def _strip_cr(line: str) -> str:
@@ -204,6 +214,13 @@ def parse_context(text: str) -> ParsedContext:
             meta = parsed_meta
             break
 
+    mode = meta.get("mode", "")
+    if mode not in ("", "full", "diff"):
+        raise ContextFormatError(f"неизвестный режим контекста: {mode}.")
+    is_diff = mode == "diff"
+    if is_diff and (not meta.get("id") or not meta.get("base")):
+        raise ContextFormatError("diff требует непустые id и base в служебной строке.")
+
     # 2. Дерево до закрывающей ограды.
     index += 3
     tree_start = index
@@ -214,9 +231,37 @@ def parse_context(text: str) -> ParsedContext:
     tree_files = _parse_tree([_strip_cr(line) for line in lines[tree_start:index]])
     index += 1
 
-    # 3. Заголовок раздела с файлами.
+    # 3. Явные удаления diff и заголовок раздела с файлами.
     while index < count and not _strip_cr(lines[index]):
         index += 1
+    deleted_files: set[str] = set()
+    if is_diff:
+        if index >= count or _strip_cr(lines[index]) != DELETED_HEADER:
+            raise ContextFormatError(f"строка {index + 1}: ожидался заголовок «{DELETED_HEADER}».")
+        index += 1
+        while index < count and not _strip_cr(lines[index]):
+            index += 1
+        if index >= count or _strip_cr(lines[index]) != TREE_FENCE_OPEN:
+            raise ContextFormatError(f"строка {index + 1}: ожидалась ограда удалений ```text.")
+        index += 1
+        while index < count and _strip_cr(lines[index]) != TREE_FENCE_CLOSE:
+            rel_path = _strip_cr(lines[index])
+            if not rel_path:
+                raise ContextFormatError(f"строка {index + 1}: пустая строка в списке удалений.")
+            if rel_path.startswith("/"):
+                raise ContextFormatError(f"строка {index + 1}: путь удаления должен быть относительным.")
+            if rel_path in deleted_files:
+                raise ContextFormatError(f"строка {index + 1}: повторное удаление {rel_path}.")
+            deleted_files.add(rel_path)
+            index += 1
+        if index >= count:
+            raise ContextFormatError("список удалённых файлов не закрыт оградой ```.")
+        index += 1
+        while index < count and not _strip_cr(lines[index]):
+            index += 1
+    elif index < count and _strip_cr(lines[index]) == DELETED_HEADER:
+        raise ContextFormatError("раздел удалённых файлов допустим только в diff.")
+
     if index >= count or _strip_cr(lines[index]) not in FILES_HEADERS:
         raise ContextFormatError(f"строка {index + 1}: ожидался заголовок «{FILES_HEADER}».")
     index += 1
@@ -224,6 +269,7 @@ def parse_context(text: str) -> ParsedContext:
     # 4. Секции файлов.
     header_prefix = f"{FILE_HEADER_PREFIX}{root_name}/"
     files: list[RestoredFile] = []
+    file_paths: set[str] = set()
     while True:
         while index < count and not _strip_cr(lines[index]):
             index += 1
@@ -237,6 +283,9 @@ def parse_context(text: str) -> ParsedContext:
                 f"найдено: {header[:80]!r}"
             )
         rel_path = header[len(header_prefix):]
+        if is_diff and rel_path in file_paths:
+            raise ContextFormatError(f"строка {index + 1}: повторная секция файла {rel_path}.")
+        file_paths.add(rel_path)
 
         fence_index = index + 2
         opening = _OPEN_FENCE_RE.fullmatch(_strip_cr(lines[fence_index])) if fence_index < count else None
@@ -262,10 +311,24 @@ def parse_context(text: str) -> ParsedContext:
         files.append(RestoredFile(rel_path=rel_path, text=content))
         index = body_end + 1
 
-    if not files:
+    if not files and not is_diff:
         raise ContextFormatError("в контексте нет ни одного файла.")
+    if is_diff:
+        overlap = file_paths & deleted_files
+        if overlap:
+            raise ContextFormatError(
+                f"файл одновременно изменён и удалён: {sorted(overlap)[0]}."
+            )
+        if tree_files != file_paths:
+            raise ContextFormatError("дерево diff не совпадает с файловыми секциями.")
 
-    return ParsedContext(root_name=root_name, files=tuple(files), tree_files=tree_files, meta=meta)
+    return ParsedContext(
+        root_name=root_name,
+        files=tuple(files),
+        tree_files=tree_files,
+        meta=meta,
+        deleted_files=frozenset(deleted_files),
+    )
 
 
 def load_context(path: Path) -> ParsedContext:

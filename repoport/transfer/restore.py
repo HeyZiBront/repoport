@@ -15,7 +15,13 @@ from repoport.context.parser import ParsedContext
 from repoport.masking.mask_map import PLACEHOLDER_RE, MaskMap
 from repoport.project.config import get_mask_map_path
 from repoport.transfer.paths import UnsafePathError, safe_target
-from repoport.transfer.state import RestoreInfo, load_pending, save_pending, save_restore_info
+from repoport.transfer.state import (
+    RestoreInfo,
+    load_pending,
+    save_pending,
+    save_restore_info,
+    sha256_text,
+)
 
 __all__ = [
     "DestinationNotEmptyError",
@@ -109,8 +115,8 @@ def write_placeholder_template(destination: Path, parsed: ParsedContext) -> tupl
       этой машине не получили занятые номера;
     - все найденные плейсхолдеры отмечаются как ожидающие заполнения
       (``pending.json``) — только их подставляет ``repoport -a``;
-    - в ``restore.json`` записываются выгрузка-основа и список
-      восстановленных файлов.
+    - в ``restore.json`` записываются выгрузка-основа, список
+      восстановленных файлов и хеши их содержимого.
 
     Args:
         destination: папка восстановленного проекта.
@@ -125,7 +131,11 @@ def write_placeholder_template(destination: Path, parsed: ParsedContext) -> tupl
     destination = destination.expanduser().resolve()
     save_restore_info(
         destination,
-        RestoreInfo(base=parsed.context_id, files=frozenset(file.rel_path for file in parsed.files)),
+        RestoreInfo(
+            base=parsed.context_id,
+            files=frozenset(file.rel_path for file in parsed.files),
+            hashes={file.rel_path: sha256_text(file.text) for file in parsed.files},
+        ),
     )
 
     found = sorted({p for file in parsed.files for p in PLACEHOLDER_RE.findall(file.text)})

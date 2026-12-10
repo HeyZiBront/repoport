@@ -60,7 +60,8 @@ HELP_EPILOG = f"""\
     Б: {PROJECT_NAME} -r ~/Downloads/context.md
          Восстановить проект, поработать с ним, затем:
     Б: {PROJECT_NAME}
-         Новый контекст «поверх» выгрузки А.
+         Накопительный diff от состояния после -r: изменённые и новые файлы,
+         явный список удалений. Неупомянутые файлы на А не изменяются.
          Новые значения по умолчанию не маскируются; включение: [mask].enabled = true.
          Передайте на А файл <проект>/{CONFIG_DIR_NAME}/context.md.
     А: {PROJECT_NAME} -s ~/Downloads/context.md
@@ -127,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ФАЙЛ.md",
         default="",
         help=(
-            "Восстановить проект из файла контекста.\n"
+            "Восстановить проект только из полного файла контекста (diff не подходит).\n"
             "Плейсхолдеры вида __MASK_URL_01__ остаются как есть,\n"
             f"для них создаётся {CONFIG_DIR_NAME}/mask_map.json с пустыми значениями.\n"
             "Если корневого AGENTS.md нет, он создаётся с промптом для coding-агентов.\n"
@@ -177,7 +178,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ФАЙЛ.md",
         default="",
         help=(
-            "Применить к проекту контекст, изменённый на другой машине\n"
+            "Применить к проекту полный контекст или diff с другой машины\n"
             "поверх выгрузки этого проекта: создать, изменить и удалить\n"
             "файлы, подставить настоящие значения. Файлы, изменённые здесь\n"
             "после выгрузки, не трогаются и показываются как конфликты."
@@ -216,9 +217,10 @@ def build_parser() -> argparse.ArgumentParser:
         usage=f"{PROJECT_NAME} md [--base ПАПКА] [--output ФАЙЛ.md] [--prompt ИМЯ]",
         add_help=False,
         formatter_class=_HelpFormatter,
-        help="Собрать файл контекста (команда по умолчанию).",
+        help="Собрать полный контекст или diff в восстановленном проекте.",
         description=(
-            "Собрать markdown-контекст проекта.\n"
+            "Собрать полный markdown-контекст в обычном проекте\n"
+            "или накопительный diff в восстановленном проекте.\n"
             "На первом запуске создаёт настройки и останавливается."
         ),
     )
@@ -243,7 +245,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ИМЯ",
         help=(
             "Промпт в начале контекста: default, rpa или имя из\n"
-            f"{CONFIG_DIR_NAME}/prompts/. По умолчанию: {CONFIG_DIR_NAME}/prompt.md."
+            f"{CONFIG_DIR_NAME}/prompts/. По умолчанию: {CONFIG_DIR_NAME}/prompt.md.\n"
+            "В восстановленном проекте стандартный промпт не добавляется\n"
+            "без явного --prompt."
         ),
     )
     _add_help_flag(md_parser)

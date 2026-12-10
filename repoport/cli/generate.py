@@ -12,11 +12,13 @@ from repoport import CONFIG_DIR_NAME, PROJECT_NAME
 from repoport.cli.common import EXIT_ERROR, EXIT_OK, _resolve_base_dir
 from repoport.context.render import render_markdown
 from repoport.masking import (
+    HostRule,
     MaskingStats,
     MaskMap,
     MaskMapFormatError,
     PersonRule,
     UrlIgnoreRule,
+    compile_host_rules,
     compile_person_rule,
     compile_term_rules,
     compile_url_ignore,
@@ -156,6 +158,7 @@ def _mask_snapshot(
     person_rule: PersonRule | None = None,
     url_ignore: UrlIgnoreRule | None = None,
     secret_ignore: frozenset[str] | None = None,
+    host_rule: HostRule | None = None,
 ) -> tuple[ProjectSnapshot, MaskingStats, set[str]]:
     """
     Применяет маскирование к содержимому файлов снимка.
@@ -177,6 +180,7 @@ def _mask_snapshot(
         person_rule: настройки маскирования ФИО (None — ФИО не маскируются).
         url_ignore: белый список URL, которые не маскируются.
         secret_ignore: значения, которые не считаются секретами.
+        host_rule: скомпилированные шаблоны hostname.
 
     Returns:
         tuple: замаскированный снимок, статистика и ожидающие плейсхолдеры,
@@ -194,7 +198,14 @@ def _mask_snapshot(
             mask_map.mark_used(existing)
         escaped = escape_literal_placeholders(file.text, mask_map, pending, stats)
         masked_text, _ = mask_text(
-            escaped, mask_map, term_rules, stats, person_rule, url_ignore, secret_ignore
+            escaped,
+            mask_map,
+            term_rules,
+            stats,
+            person_rule,
+            url_ignore,
+            secret_ignore,
+            host_rule=host_rule,
         )
         masked_files.append(CollectedFile(rel_path=file.rel_path, text=masked_text))
 
@@ -319,6 +330,7 @@ def command_md(args: argparse.Namespace) -> int:
             settings.mask_persons, settings.mask_persons_ignore
         )
         url_ignore = compile_url_ignore(settings.mask_urls_ignore)
+        host_rule = compile_host_rules(settings.mask_hosts)
         masked_snapshot, stats, still_pending = _mask_snapshot(
             snapshot,
             mask_map,
@@ -327,6 +339,7 @@ def command_md(args: argparse.Namespace) -> int:
             person_rule,
             url_ignore,
             secret_ignore=frozenset(settings.mask_secrets_ignore),
+            host_rule=host_rule,
         )
         # Карта сохраняется раньше контекста: иначе при сбое записи карты
         # в контексте окажутся плейсхолдеры, которые нельзя восстановить.

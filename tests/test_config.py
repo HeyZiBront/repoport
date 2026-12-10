@@ -70,6 +70,30 @@ class SettingsTest(unittest.TestCase):
 
         self.assertEqual(settings.mask_urls_ignore, ("https://a.example/x", "localhost"))
 
+    def test_hosts_merge_and_removal(self) -> None:
+        self.assertEqual(load_settings(self.project).mask_hosts, ())
+        self.write(
+            self.tmp / "global" / "config.toml",
+            '[mask]\nhosts = ["*.example", "localhost"]\n',
+        )
+        self.write(
+            self.project / CONFIG_DIR_NAME / "config.toml",
+            '[mask]\nhosts = ["api.example.org", "!*.example"]\n',
+        )
+
+        settings = load_settings(self.project)
+
+        self.assertEqual(settings.mask_hosts, ("api.example.org", "localhost"))
+
+    def test_hosts_must_be_list(self) -> None:
+        self.write(
+            self.project / CONFIG_DIR_NAME / "config.toml",
+            '[mask]\nhosts = "example.com"\n',
+        )
+
+        with self.assertRaises(ConfigError):
+            load_settings(self.project)
+
     def test_secrets_ignore_merge_and_removal(self) -> None:
         self.assertEqual(load_settings(self.project).mask_secrets_ignore, ())
         self.write(

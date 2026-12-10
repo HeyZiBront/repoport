@@ -54,6 +54,7 @@ def make_project(root: Path) -> None:
         'password = "s3cr3t-value"\n'
         'GITLAB_TOKEN = "glpat-ABCDEFGHIJKLMNOPQRST"\n'
         'OTHER_URL = "https://wiki.internal.corp/page"\n'
+        'ROUTER_RULE = "Host(`cs-1.api.internal.corp`, `cs-2.api.internal.corp`)"\n'
         "# ProjectX и projectx в разном регистре\n",
         encoding="utf-8",
     )
@@ -77,6 +78,7 @@ def configure_project(root: Path) -> None:
     config_path = get_project_config_path(root)
     text = config_path.read_text(encoding="utf-8")
     text = text.replace("terms = []", 'terms = ["~ProjectX"]')
+    text = text.replace("hosts = []", 'hosts = ["*.internal.corp"]')
     text = text.replace('"poetry.lock",', '"poetry.lock", "app/generated",')
     config_path.write_text(text, encoding="utf-8")
     (root / CONFIG_DIR_NAME / "prompt.md").write_text("ТЕСТОВЫЙ ПРОМПТ\n", encoding="utf-8")
@@ -692,10 +694,13 @@ def main_test() -> int:
         "s3cr3t-value",
         "glpat-ABCDEFGHIJKLMNOPQRST",
         "wiki.internal.corp",
+        "cs-1.api.internal.corp",
+        "cs-2.api.internal.corp",
     ):
         check(secret not in text_first, f"секрет не утёк: {secret}")
 
     check("__MASK_URL_" in text_first, "плейсхолдеры URL присутствуют")
+    check("__MASK_HOST_" in text_first, "плейсхолдеры HOST присутствуют")
     check("__MASK_EMAIL_" in text_first, "плейсхолдеры EMAIL присутствуют")
     check("__MASK_SECRET_" in text_first, "плейсхолдеры SECRET присутствуют")
     check("__MASK_TERM_" in text_first, "плейсхолдеры TERM присутствуют")

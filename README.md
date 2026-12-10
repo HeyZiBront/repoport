@@ -4,7 +4,7 @@ RepoPort
 **RepoPort** — CLI-утилита для переноса проекта между машинами и
 подготовки его кода к работе с LLM через один переносимый Markdown-файл.
 
-[![CI](https://github.com/HeyZiBront/repoport/actions/workflows/ci.yml/badge.svg)](https://github.com/HeyZiBront/repoport/actions/workflows/ci.yml)
+[![Release](https://github.com/HeyZiBront/repoport/actions/workflows/release.yml/badge.svg)](https://github.com/HeyZiBront/repoport/actions/workflows/release.yml)
 [![PyPI](https://img.shields.io/pypi/v/repoport.svg)](https://pypi.org/project/repoport/)
 [![Python](https://img.shields.io/pypi/pyversions/repoport.svg)](https://pypi.org/project/repoport/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)

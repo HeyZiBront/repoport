@@ -56,7 +56,9 @@ REMOVE_PREFIX = "!"
 _SCHEMA: dict[str, tuple[str, ...]] = {
     "include": ("extensions", "names"),
     "ignore": ("rules",),
-    "mask": ("enabled", "terms", "persons", "persons_ignore", "urls_ignore", "secrets_ignore"),
+    "mask": (
+        "enabled", "terms", "hosts", "persons", "persons_ignore", "urls_ignore", "secrets_ignore"
+    ),
 }
 
 #: Ключи-флаги (true/false); остальные ключи — списки строк.
@@ -77,6 +79,7 @@ class Settings:
         include_names: имена и wildcard-паттерны имён белого списка.
         ignore_rules: правила исключения.
         mask_terms: пользовательские термины для маскирования.
+        mask_hosts: точные hostname и wildcard-шаблоны для маскирования.
         mask_enabled: маскировать ли данные при генерации контекста.
         mask_persons: маскировать ли ФИО на кириллице автоматически.
         mask_persons_ignore: фразы, которые не считаются ФИО.
@@ -93,6 +96,7 @@ class Settings:
     mask_persons_ignore: tuple[str, ...] = ()
     mask_urls_ignore: tuple[str, ...] = ()
     mask_secrets_ignore: tuple[str, ...] = ()
+    mask_hosts: tuple[str, ...] = ()
 
 
 # region Пути
@@ -462,6 +466,7 @@ def load_settings(base_dir: Path, use_global: bool = True, restored: bool = Fals
         include_names=frozenset(values("include", "names")),
         ignore_rules=frozenset(values("ignore", "rules")),
         mask_terms=tuple(values("mask", "terms")),
+        mask_hosts=tuple(values("mask", "hosts")),
         mask_enabled=flag("mask", "enabled", not restored),
         mask_persons=flag("mask", "persons"),
         mask_persons_ignore=tuple(values("mask", "persons_ignore")),

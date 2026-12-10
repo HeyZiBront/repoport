@@ -12,9 +12,9 @@
   При ``-s`` снимок ``base`` обновляется до последнего контекста с Б, а при
   ``-a`` уточняется после подстановки значений;
 - ``restore.json`` — на машине Б: из какой выгрузки восстановлен проект
-  (``base``) и какие файлы были восстановлены. Эти файлы попадают в
-  следующий контекст Б даже вне белого списка Б, поэтому их отсутствие
-  в контексте однозначно означает удаление;
+  (``base``), какие файлы были восстановлены, их baseline-хеши и пути, которые
+  уже попадали в diff. Baseline и touched-пути попадают в следующий diff Б даже
+  вне белого списка Б;
 - ``pending.json`` — плейсхолдеры, ожидающие заполнения: созданные шаблоном
   при ``-r`` или пришедшие с Б при ``-s``. Команда ``-a`` подставляет только их,
   поэтому плейсхолдеры, написанные в исходниках буквально (примеры в
@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -79,10 +80,14 @@ class RestoreInfo:
         base: идентификатор выгрузки, из которой восстановлен проект
             (пустая строка, если контекст без идентификатора).
         files: восстановленные файлы.
+        hashes: SHA-256 содержимого восстановленных файлов.
+        touched_files: пути, которые хотя бы раз попали в diff после restore.
     """
 
     base: str
     files: frozenset[str] = field(default_factory=frozenset)
+    hashes: dict[str, str] = field(default_factory=dict)
+    touched_files: frozenset[str] = field(default_factory=frozenset)
 
 
 def sha256_text(text: str) -> str:
@@ -124,6 +129,25 @@ def compute_context_id(files: list[tuple[str, str]]) -> str:
     digest = hashlib.sha256()
     for rel_path, text in files:
         digest.update(rel_path.encode("utf-8") + b"\0" + text.encode("utf-8") + b"\0")
+    return digest.hexdigest()[:ID_LENGTH]
+
+
+def compute_diff_id(
+    base_id: str,
+    files: list[tuple[str, str]],
+    deleted_files: frozenset[str],
+) -> str:
+    """Возвращает 12-символьный идентификатор операций diff."""
+    digest = hashlib.sha256()
+    digest.update(b"diff\0")
+    digest.update(base_id.encode("utf-8") + b"\0")
+    for rel_path, text in files:
+        digest.update(
+            b"file\0" + rel_path.encode("utf-8") + b"\0"
+            + text.encode("utf-8") + b"\0"
+        )
+    for rel_path in sorted(deleted_files):
+        digest.update(b"deleted\0" + rel_path.encode("utf-8") + b"\0")
     return digest.hexdigest()[:ID_LENGTH]
 
 
@@ -250,7 +274,13 @@ def save_restore_info(base_dir: Path, info: RestoreInfo) -> None:
     """
     _write_json(
         get_config_dir(base_dir) / RESTORE_FILE_NAME,
-        {"format_version": STATE_FORMAT_VERSION, "base": info.base, "files": sorted(info.files)},
+        {
+            "format_version": STATE_FORMAT_VERSION,
+            "base": info.base,
+            "files": sorted(info.files),
+            "hashes": info.hashes,
+            "touched_files": sorted(info.touched_files),
+        },
     )
 
 
@@ -271,8 +301,34 @@ def load_restore_info(base_dir: Path) -> RestoreInfo | None:
     if raw is None:
         return None
     try:
-        return RestoreInfo(base=str(raw.get("base") or ""), files=frozenset(raw.get("files", [])))
-    except (TypeError, AttributeError) as error:
+        files = frozenset(raw.get("files", []))
+        hashes: dict[str, str] = {}
+        if "hashes" in raw:
+            raw_hashes = raw["hashes"]
+            if not isinstance(raw_hashes, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in raw_hashes.items()
+            ):
+                raise TypeError("hashes должен быть объектом строк")
+            if set(raw_hashes) != files:
+                raise ValueError("ключи hashes не совпадают с files")
+            if any(re.fullmatch(r"[0-9a-f]{64}", value) is None for value in raw_hashes.values()):
+                raise ValueError("hashes содержит некорректный SHA-256")
+            hashes = dict(raw_hashes)
+        raw_touched = raw.get("touched_files", [])
+        if not isinstance(raw_touched, list) or not all(
+            isinstance(path, str) for path in raw_touched
+        ):
+            raise TypeError("touched_files должен быть списком строк")
+        if len(set(raw_touched)) != len(raw_touched):
+            raise ValueError("touched_files содержит дубликаты")
+        return RestoreInfo(
+            base=str(raw.get("base") or ""),
+            files=files,
+            hashes=hashes,
+            touched_files=frozenset(raw_touched),
+        )
+    except (TypeError, ValueError, AttributeError) as error:
         raise StateFormatError(f"Файл {RESTORE_FILE_NAME} повреждён: {error}") from error
 
 

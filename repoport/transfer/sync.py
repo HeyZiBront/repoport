@@ -30,9 +30,11 @@
   совпасть с номером, выданным на А уже после выгрузки), он отмечается как
   ожидающий, и после заполнения его подставляет ``repoport -a``.
 
-После применения снимок ``base`` обновляется до файлов входящего контекста,
-поэтому следующий diff из той же рабочей копии Б сравнивается с последним
-состоянием Б. Счётчики исходной выгрузки при этом сохраняются, а сопоставление
+После применения полного контекста снимок ``base`` обновляется до его файлов.
+Для diff файловые операции и явные удаления сливаются с базовым снимком, а
+неупомянутые записи сохраняются. Поэтому следующий diff из той же рабочей
+копии Б сравнивается с последним состоянием Б. Счётчики исходной выгрузки при
+этом сохраняются, а сопоставление
 новых плейсхолдеров Б и А накапливается в ``synced.json``: совпадение номеров
 у разных значений не приводит к подстановке чужого значения.
 
@@ -68,7 +70,7 @@ class SyncReport:
         new_placeholders: плейсхолдер → (файл, строка) для значений,
             которые нужно вписать в карту.
         snapshot_used: применялся ли снимок выгрузки.
-        snapshot_files: хеши файлов входящего контекста после подстановки
+        snapshot_files: хеши после применения контекста и подстановки
             значений карты А; основа следующего сравнения.
     """
 
@@ -206,6 +208,8 @@ def sync_project(
     """
     base_dir = base_dir.resolve()
     report = SyncReport(snapshot_used=snapshot is not None)
+    if parsed.is_diff and snapshot is not None:
+        report.snapshot_files = dict(snapshot.files)
     remap = remap if remap is not None else {}
     pending: set[str] = set()
     conflict_versions: list[tuple[str, bytes]] = []
@@ -252,7 +256,21 @@ def sync_project(
             conflict_versions.append((file.rel_path, new_bytes))
 
     deletions: list[tuple[Path, str]] = []
-    if snapshot is not None:
+    if snapshot is not None and parsed.is_diff:
+        for rel_path in sorted(parsed.deleted_files):
+            target = safe_target(base_dir, rel_path)
+            exported = snapshot.files.get(rel_path)
+            report.snapshot_files.pop(rel_path, None)
+            if exported is None:
+                continue
+            current = _read_bytes(target)
+            if current is None:
+                continue
+            if sha256_bytes(current) == exported:
+                deletions.append((target, rel_path))
+            else:
+                report.conflicts.append((rel_path, "удалён на Б, изменён на А"))
+    elif snapshot is not None:
         in_context = {file.rel_path for file in parsed.files}
         for rel_path, exported in sorted(snapshot.files.items()):
             if rel_path in in_context:

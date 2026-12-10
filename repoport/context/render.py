@@ -10,6 +10,10 @@
 3. дерево проекта
 4. содержимое файлов
 
+Для восстановленного проекта ``render_diff_markdown`` добавляет между деревом
+и содержимым раздел явных удалений; дерево и файловые секции содержат только
+операции diff.
+
 Пути в заголовках относительные и записываются через ``/`` независимо от
 операционной системы. Абсолютный путь до проекта не выводится: он ничего не
 даёт модели, но раскрывает структуру рабочей машины.
@@ -40,6 +44,7 @@ from repoport.project.collector import CollectedFile, ProjectSnapshot, TreeNode
 
 TREE_HEADER_PREFIX = "## Project tree "
 FILES_HEADER = "## File contents:"
+DELETED_HEADER = "## Deleted files:"
 FILE_HEADER_PREFIX = "### "
 TREE_FENCE_OPEN = "```text"
 TREE_FENCE_CLOSE = "```"
@@ -202,6 +207,35 @@ def render_markdown(
         "",
         TREE_FENCE_OPEN,
         *render_tree(snapshot.tree),
+        TREE_FENCE_CLOSE,
+        "",
+        FILES_HEADER,
+        "",
+    ]
+    sections = [render_file_section(snapshot.root_name, file) for file in snapshot.files]
+
+    return meta_header + prompt_header + "\n".join(lines) + "\n" + "\n".join(sections)
+
+
+def render_diff_markdown(
+    snapshot: ProjectSnapshot,
+    deleted_files: frozenset[str],
+    prompt_header: str = "",
+    meta: dict[str, str] | None = None,
+) -> str:
+    """Формирует одиночный накопительный diff."""
+    meta_header = f"{render_meta(meta)}\n\n" if meta else ""
+    lines: list[str] = [
+        f"{TREE_HEADER_PREFIX}{snapshot.root_name}:",
+        "",
+        TREE_FENCE_OPEN,
+        *render_tree(snapshot.tree),
+        TREE_FENCE_CLOSE,
+        "",
+        DELETED_HEADER,
+        "",
+        TREE_FENCE_OPEN,
+        *sorted(deleted_files),
         TREE_FENCE_CLOSE,
         "",
         FILES_HEADER,

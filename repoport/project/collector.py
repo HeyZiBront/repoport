@@ -166,3 +166,33 @@ def collect_project(base_dir: Path, file_filter: FileFilter) -> ProjectSnapshot:
     tree = walk(base_dir)
 
     return ProjectSnapshot(root_name=base_dir.name, tree=tree, files=tuple(files))
+
+
+def select_snapshot_files(
+    snapshot: ProjectSnapshot,
+    selected_paths: frozenset[str],
+) -> ProjectSnapshot:
+    """Возвращает выбранные файлы и дерево только этих файлов."""
+
+    def select_nodes(
+        nodes: tuple[TreeNode, ...], parent_path: str
+    ) -> tuple[TreeNode, ...]:
+        """Сохраняет выбранные файлы и необходимые родительские каталоги."""
+        selected: list[TreeNode] = []
+        for node in nodes:
+            rel_path = f"{parent_path}/{node.name}" if parent_path else node.name
+            if node.is_dir:
+                children = select_nodes(node.children, rel_path)
+                if children:
+                    selected.append(
+                        TreeNode(name=node.name, is_dir=True, children=children)
+                    )
+            elif rel_path in selected_paths:
+                selected.append(node)
+        return tuple(selected)
+
+    return ProjectSnapshot(
+        root_name=snapshot.root_name,
+        tree=select_nodes(snapshot.tree, ""),
+        files=tuple(file for file in snapshot.files if file.rel_path in selected_paths),
+    )

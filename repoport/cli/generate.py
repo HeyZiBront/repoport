@@ -10,7 +10,7 @@ from pathlib import Path
 
 from repoport import CONFIG_DIR_NAME, PROJECT_NAME
 from repoport.cli.common import EXIT_ERROR, EXIT_OK, _resolve_base_dir
-from repoport.context.render import render_markdown
+from repoport.context.render import render_diff_markdown, render_markdown
 from repoport.masking import (
     HostRule,
     MaskingStats,
@@ -31,6 +31,7 @@ from repoport.project.collector import (
     ProjectSnapshot,
     UndecodableFileError,
     collect_project,
+    select_snapshot_files,
 )
 from repoport.project.config import (
     CONFIG_FILE_NAME,
@@ -54,12 +55,15 @@ from repoport.project.scanner import (
     scan_project,
 )
 from repoport.transfer.state import (
+    RestoreInfo,
     Snapshot,
     StateFormatError,
     compute_context_id,
+    compute_diff_id,
     load_pending,
     load_restore_info,
     save_pending,
+    save_restore_info,
     save_snapshot,
     sha256_text,
 )
@@ -245,14 +249,15 @@ def _print_masking_stats(
 
 def command_md(args: argparse.Namespace) -> int:
     """
-    Выполняет команду ``md``: собирает markdown-контекст проекта.
+    Выполняет команду ``md``: собирает полный контекст или накопительный diff.
 
     Порядок работы:
     - проверяет базовую директорию
     - если проект не настроен — создаёт файлы настроек и останавливается
-    - загружает настройки (проект + глобальный конфиг)
+    - загружает настройки (проект + глобальный конфиг) и проверяет baseline на Б
     - выполняет предварительное сканирование и проверяет объём
     - собирает снимок проекта и при включённом маскировании скрывает данные
+    - на А записывает полный контекст, на Б — diff от baseline после ``-r``
     - при включённом маскировании обновляет карту, затем записывает результат
 
     Args:
@@ -275,21 +280,45 @@ def command_md(args: argparse.Namespace) -> int:
 
     try:
         restore_info = load_restore_info(base_dir)
+        if restore_info is not None:
+            if not restore_info.base:
+                print(
+                    "[ОШИБКА] Невозможно создать diff: в сведениях о восстановлении "
+                    "отсутствует идентификатор базовой выгрузки.",
+                    file=sys.stderr,
+                )
+                return EXIT_ERROR
+            if not restore_info.files or not restore_info.hashes:
+                print(
+                    "[ОШИБКА] Невозможно создать diff: сведения о восстановлении не "
+                    "содержат согласованных базовых хешей. Повторите восстановление из "
+                    "исходного полного контекста текущей версией.",
+                    file=sys.stderr,
+                )
+                return EXIT_ERROR
         pending = load_pending(base_dir)
         settings = load_settings(base_dir, restored=restore_info is not None)
-        prompt_header = load_prompt_header(base_dir, args.prompt)
+        prompt_header = (
+            load_prompt_header(base_dir, args.prompt)
+            if restore_info is None or args.prompt
+            else ""
+        )
     except (ConfigError, PromptError, StateFormatError) as error:
         print(f"[ОШИБКА] {error}", file=sys.stderr)
         return EXIT_ERROR
 
-    if args.prompt in ("", DEFAULT_PROMPT_NAME) and not (
+    if (restore_info is None or args.prompt) and args.prompt in ("", DEFAULT_PROMPT_NAME) and not (
         get_config_dir(base_dir) / PROMPT_FILE_NAME
     ).exists():
         print(
             f"[ВНИМАНИЕ] Файл {PROMPT_FILE_NAME} отсутствует — контекст будет без промпта."
         )
 
-    forced_files = restore_info.files if restore_info is not None else frozenset()
+    forced_files = (
+        restore_info.files | restore_info.touched_files
+        if restore_info is not None
+        else frozenset()
+    )
     output_file = _resolve_output_path(base_dir, args.output)
     file_filter = _exclude_output(
         FileFilter.from_settings(base_dir, settings, forced_files), output_file
@@ -324,6 +353,26 @@ def command_md(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_ERROR
+
+    changed_paths: frozenset[str] = frozenset()
+    deleted_paths: frozenset[str] = frozenset()
+    touched_paths: frozenset[str] = frozenset()
+    if restore_info is not None:
+        current_hashes = {
+            file.rel_path: sha256_text(file.text) for file in snapshot.files
+        }
+        current_paths = set(current_hashes)
+        candidate_paths = restore_info.files | current_paths
+        diverged_paths = frozenset(
+            path
+            for path in candidate_paths
+            if restore_info.hashes.get(path) != current_hashes.get(path)
+        )
+        # Touched-пути сохраняются до нового restore: их актуальные операции
+        # компенсируют любой ранее применённый diff, даже при пропуске промежуточных.
+        touched_paths = restore_info.touched_files | diverged_paths
+        changed_paths = frozenset(current_paths & touched_paths)
+        deleted_paths = touched_paths - current_paths
 
     if settings.mask_enabled:
         person_rule = compile_person_rule(
@@ -361,19 +410,30 @@ def command_md(args: argparse.Namespace) -> int:
             f"(при необходимости заполните {CONFIG_DIR_NAME}/mask_map.json и выполните {PROJECT_NAME} -a)."
         )
 
-    context_id = compute_context_id(
-        [(file.rel_path, file.text) for file in masked_snapshot.files]
-    )
     now = datetime.now()
     meta = {
         "date": now.strftime("%d.%m.%Y"),
         "time": now.strftime("%H:%M"),
-        "id": context_id,
     }
-    if restore_info is not None and restore_info.base:
+    if restore_info is None:
+        context_id = compute_context_id(
+            [(file.rel_path, file.text) for file in masked_snapshot.files]
+        )
+        meta["id"] = context_id
+        content = render_markdown(masked_snapshot, prompt_header=prompt_header, meta=meta)
+    else:
+        diff_snapshot = select_snapshot_files(masked_snapshot, changed_paths)
+        context_id = compute_diff_id(
+            restore_info.base,
+            [(file.rel_path, file.text) for file in diff_snapshot.files],
+            deleted_paths,
+        )
+        meta["id"] = context_id
         meta["base"] = restore_info.base
-
-    content = render_markdown(masked_snapshot, prompt_header=prompt_header, meta=meta)
+        meta["mode"] = "diff"
+        content = render_diff_markdown(
+            diff_snapshot, deleted_paths, prompt_header=prompt_header, meta=meta
+        )
 
     save_pending(base_dir, still_pending)
     save_snapshot(
@@ -384,6 +444,16 @@ def command_md(args: argparse.Namespace) -> int:
             counters=dict(mask_map.counters),
         ),
     )
+    if restore_info is not None:
+        save_restore_info(
+            base_dir,
+            RestoreInfo(
+                base=restore_info.base,
+                files=restore_info.files,
+                hashes=restore_info.hashes,
+                touched_files=touched_paths,
+            ),
+        )
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
     # Запись байтами: на Windows write_text превращает \n в \r\n, и контекст
@@ -393,6 +463,14 @@ def command_md(args: argparse.Namespace) -> int:
     if settings.mask_enabled:
         _print_masking_stats(stats, pruned, saved, mask_map.path)
 
-    print(f"[OK] Контекст записан в {output_file}")
-    print(f"   Идентификатор выгрузки: {context_id}")
+    if restore_info is None:
+        print(f"[OK] Контекст записан в {output_file}")
+        print(f"   Идентификатор выгрузки: {context_id}")
+    else:
+        print(f"[OK] Diff записан в {output_file}")
+        print(f"   Идентификатор выгрузки: {context_id}")
+        print(
+            f"   Файлов с содержимым: {len(changed_paths)}, "
+            f"удалённых файлов: {len(deleted_paths)}"
+        )
     return EXIT_OK

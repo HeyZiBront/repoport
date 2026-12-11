@@ -21,7 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from repoport import CONFIG_DIR_NAME, PROJECT_NAME
 from repoport.cli import _configure_utf8_output, main
-from repoport.context.parser import parse_context
+from repoport.context.parser import ContextFormatError, parse_context
+from repoport.context.parts import load_context_source
 from repoport.masking import MaskMap, compile_term_rules, compile_url_ignore, mask_text, unmask_text
 from repoport.project.config import (
     DEFAULT_OUTPUT_FILE_NAME,
@@ -601,6 +602,225 @@ def check_unmasked_sync_cycle(tmp: Path) -> None:
     check(not (machine_a / "app" / "temporary.py").exists(), "ранее созданный файл удалён после пропуска diff")
 
 
+def configure_partitioning(base: Path, max_chars: int) -> None:
+    """Включает комплектный вывод во временном проекте."""
+    path = get_project_config_path(base)
+    text = path.read_text(encoding="utf-8")
+    text = text.replace("split = false", "split = true")
+    text = text.replace("max_chars = 100000", f"max_chars = {max_chars}")
+    path.write_text(text, encoding="utf-8")
+
+
+def latest_manifest(base: Path) -> Path:
+    """Возвращает manifest текущего комплекта проекта."""
+    return base / CONFIG_DIR_NAME / "context" / "manifest.json"
+
+
+def extract_file_section(text: str, rel_path: str) -> tuple[str, str]:
+    """Удаляет секцию из части и возвращает остаток и саму секцию."""
+    start = text.index(f"### proj/{rel_path}\n")
+    next_header = text.find("\n### ", start + 1)
+    end = len(text) if next_header < 0 else next_header + 1
+    return text[:start] + text[end:], text[start:end]
+
+
+def check_partitioned_sync_cycle(tmp: Path) -> None:
+    """Полный и накопительный комплектный цикл А → Б → А."""
+    machine_a = tmp / "PartsA" / "proj"
+    files = {
+        "AGENTS.md": b"# Agents\n",
+        "app/changed.py": b'VALUE = "old"\nPASSWORD = "real-secret"\n',
+        "app/delete.py": b"DELETE = 1\n",
+        "app/reverted.py": b"REVERT = 1\n",
+        "app/conflict.py": b"CONFLICT = 1\n",
+        "app/keep.py": b"KEEP = 1\n",
+        "app/noeol.py": b"NOEOL = 1",
+        "app/crlf.py": b"A = 1\r\nB = 2\r\n",
+        "docs/unicode.md": "Привет 🙂  \n".encode("utf-8"),
+    }
+    for rel_path, data in files.items():
+        (machine_a / rel_path).parent.mkdir(parents=True, exist_ok=True)
+        (machine_a / rel_path).write_bytes(data)
+
+    run(machine_a)
+    configure_partitioning(machine_a, 500)
+    (machine_a / CONFIG_DIR_NAME / "prompt.md").write_text("PARTITION PROMPT\n", encoding="utf-8")
+    check(run(machine_a) == 0, "Комплект: полный А создан")
+    full_manifest = latest_manifest(machine_a)
+    full_payload = json.loads(full_manifest.read_text(encoding="utf-8"))
+    full = load_context_source(full_manifest)
+    full_id = full_payload["id"]
+    check(len(full_payload["parts"]) >= 3, "Комплект: полный А содержит минимум три части")
+    full_tree = full.tree_files
+    for index, entry in enumerate(full_payload["parts"]):
+        text = (full_manifest.parent / entry["name"]).read_text(encoding="utf-8")
+        parsed = parse_context(text)
+        check(entry["files"] == [file.rel_path for file in parsed.files], f"Комплект: manifest files части {index + 1}")
+        check(parsed.tree_files == full_tree, f"Комплект: полное дерево части {index + 1}")
+        check(parsed.context_id == full_id and "parts=" not in text, f"Комплект: общий ID без parts=M в части {index + 1}")
+        if index == 0:
+            check("PARTITION PROMPT" in text, "Комплект: prompt находится в первой full-части")
+        else:
+            check("PARTITION PROMPT" not in text, f"Комплект: prompt отсутствует в full-части {index + 1}")
+
+    machine_b = tmp / "PartsB" / "proj"
+    check(main(["-r", str(full_manifest), "--dest", str(machine_b)]) == 0, "Комплект: restore Б из manifest")
+    for file in full.files:
+        check((machine_b / file.rel_path).read_bytes() == file.text.encode("utf-8"), f"Комплект: побайтовый restore {file.rel_path}")
+    baseline_changed = (machine_b / "app/changed.py").read_bytes()
+    baseline_deleted = (machine_b / "app/delete.py").read_bytes()
+    baseline_reverted = (machine_b / "app/reverted.py").read_bytes()
+
+    run(machine_b)
+    configure_partitioning(machine_b, 300)
+    edit(get_project_config_path(machine_b), "enabled = false", "enabled = true")
+    (machine_b / CONFIG_DIR_NAME / "prompt.md").write_text("DIFF PROMPT\n", encoding="utf-8")
+    edit(machine_b / "app/changed.py", 'VALUE = "old"', 'VALUE = "new"\nAPI_URL = "https://new-from-b.example"')
+    (machine_b / "app/new.py").write_text("NEW = 1\n", encoding="utf-8")
+    (machine_b / "app/delete.py").unlink()
+    (machine_b / "app/reverted.py").write_text("TEMPORARY\n", encoding="utf-8")
+    (machine_b / "app/reverted.py").write_bytes(baseline_reverted)
+    edit(machine_b / "app/conflict.py", "CONFLICT = 1", "CONFLICT = 2")
+    check(main(["md", "--base", str(machine_b), "--prompt", "default"]) == 0, "Комплект: changed/new/deleted/reverted diff создан")
+
+    diff_manifest = latest_manifest(machine_b)
+    diff_payload = json.loads(diff_manifest.read_text(encoding="utf-8"))
+    diff_files = [path for part in diff_payload["parts"] for path in part["files"]]
+    check(diff_payload["mode"] == "diff" and diff_payload["base"] == full_id, "Комплект: diff сохраняет mode и base")
+    check(diff_payload["deleted"] == ["app/delete.py"], "Комплект: manifest содержит полный deleted")
+    check("app/reverted.py" not in diff_files, "Комплект: невыгруженный revert исключён")
+    check(len(diff_payload["parts"]) > 1, "Комплект: diff разбит на несколько частей")
+    for index, entry in enumerate(diff_payload["parts"]):
+        text = (diff_manifest.parent / entry["name"]).read_text(encoding="utf-8")
+        parsed = parse_context(text)
+        check(parsed.tree_files == frozenset(entry["files"]), f"Комплект: локальное diff-дерево части {index + 1}")
+        if index == 0:
+            check(parsed.deleted_files == frozenset({"app/delete.py"}), "Комплект: удаления только в первой diff-части")
+            check("DIFF PROMPT" in text, "Комплект: prompt находится в первой diff-части")
+        else:
+            check(not parsed.deleted_files, f"Комплект: удаления пусты в diff-части {index + 1}")
+            check("DIFF PROMPT" not in text, f"Комплект: prompt отсутствует в diff-части {index + 1}")
+
+    new_part = next(
+        diff_manifest.parent / entry["name"]
+        for entry in diff_payload["parts"]
+        if "app/new.py" in entry["files"]
+    )
+    manifest_before_edit = diff_manifest.read_bytes()
+    edit(new_part, "NEW = 1", "NEW = 2")
+    (machine_b / "app/new.py").write_text("NEW = 2\n", encoding="utf-8")
+    edited = load_context_source(diff_manifest)
+    check(next(file for file in edited.files if file.rel_path == "app/new.py").text == "NEW = 2\n", "Комплект: правка содержимого не требует пересчёта manifest")
+    check(diff_manifest.read_bytes() == manifest_before_edit, "Комплект: manifest после содержательной правки не изменился")
+
+    invalid_dir = tmp / "invalid-parts"
+    shutil.copytree(diff_manifest.parent, invalid_dir)
+    invalid_payload = json.loads((invalid_dir / "manifest.json").read_text(encoding="utf-8"))
+    source_entry = next(entry for entry in invalid_payload["parts"] if "app/changed.py" in entry["files"])
+    target_entry = next(entry for entry in invalid_payload["parts"] if entry["name"] != source_entry["name"])
+    source_path = invalid_dir / source_entry["name"]
+    target_path = invalid_dir / target_entry["name"]
+    remaining, moved_section = extract_file_section(source_path.read_text(encoding="utf-8"), "app/changed.py")
+    source_path.write_text(remaining, encoding="utf-8")
+    target_path.write_bytes(target_path.read_bytes() + b"\n" + moved_section.encode("utf-8"))
+    try:
+        load_context_source(invalid_dir / "manifest.json")
+    except ContextFormatError:
+        check(True, "Комплект: перемещение секции без обновления files отклонено")
+    else:
+        check(False, "Комплект: перемещение секции без обновления files отклонено")
+
+    edit(machine_a / "app/conflict.py", "CONFLICT = 1", "CONFLICT = 3")
+    check(main(["-s", str(diff_manifest), "--dest", str(machine_a)]) == 0, "Комплект: первый diff применён на А")
+    changed_a = (machine_a / "app/changed.py").read_text(encoding="utf-8")
+    check('VALUE = "new"' in changed_a and "real-secret" in changed_a, "Комплект: изменение и исходный секрет применены")
+    check((machine_a / "app/new.py").read_text(encoding="utf-8") == "NEW = 2\n", "Комплект: отредактированная секция применена")
+    check(not (machine_a / "app/delete.py").exists(), "Комплект: удаление применено")
+    check((machine_a / "app/reverted.py").read_bytes() == files["app/reverted.py"], "Комплект: reverted-файл не изменён")
+    check("CONFLICT = 3" in (machine_a / "app/conflict.py").read_text(encoding="utf-8"), "Комплект: локальная конфликтная правка сохранена")
+    conflict_copies = list((machine_a / CONFIG_DIR_NAME / "conflicts" / diff_payload["id"]).rglob("conflict.py"))
+    check(len(conflict_copies) == 1, "Комплект: версия конфликта сохранена")
+    check(main(["-s", str(diff_manifest), "--dest", str(machine_a)]) == 1, "Комплект: повторный общий ID отклонён")
+
+    new_placeholder = re.search(r'API_URL = "(__MASK_URL_\d+__)"', changed_a)
+    check(new_placeholder is not None, "Комплект: новое значение получило плейсхолдер А")
+    pending = json.loads((machine_a / CONFIG_DIR_NAME / "pending.json").read_text(encoding="utf-8"))
+    synced = json.loads((machine_a / CONFIG_DIR_NAME / "synced.json").read_text(encoding="utf-8"))
+    check(new_placeholder.group(1) in pending["placeholders"], "Комплект: новый плейсхолдер сохранён в pending")
+    check(bool(synced.get("remap")), "Комплект: remap сохранён")
+    map_path = get_mask_map_path(machine_a)
+    map_data = json.loads(map_path.read_text(encoding="utf-8"))
+    map_data["entries"][new_placeholder.group(1)] = "https://new-from-b.example"
+    map_path.write_text(json.dumps(map_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    check(main(["-a", str(machine_a)]) == 0, "Комплект: -a после diff выполнен")
+    check("https://new-from-b.example" in (machine_a / "app/changed.py").read_text(encoding="utf-8"), "Комплект: новое значение подставлено")
+    merged = json.loads((machine_a / CONFIG_DIR_NAME / "snapshots" / f"{full_id}.json").read_text(encoding="utf-8"))
+    check("app/keep.py" in merged["files"] and "app/delete.py" not in merged["files"], "Комплект: merged snapshot сохраняет неупомянутые и удаляет deleted")
+
+    edit(machine_b / "app/changed.py", 'VALUE = "new"', 'VALUE = "new2"')
+    check(run(machine_b) == 0, "Комплект: второй накопительный diff создан без restore")
+    second_manifest = latest_manifest(machine_b)
+    second_payload = json.loads(second_manifest.read_text(encoding="utf-8"))
+    second_files = [path for part in second_payload["parts"] for path in part["files"]]
+    check(second_payload["base"] == full_id, "Комплект: второй diff сохраняет base")
+    check("app/new.py" in second_files and "app/conflict.py" in second_files, "Комплект: второй diff накапливает touched-операции")
+    check(second_payload["deleted"] == ["app/delete.py"], "Комплект: второй diff сохраняет удаления")
+    check(main(["-s", str(second_manifest), "--dest", str(machine_a)]) == 0, "Комплект: второй diff применён")
+    check('VALUE = "new2"' in (machine_a / "app/changed.py").read_text(encoding="utf-8"), "Комплект: второй diff обновил файл")
+
+    (machine_b / "app/changed.py").write_bytes(baseline_changed)
+    (machine_b / "app/new.py").unlink()
+    (machine_b / "app/delete.py").write_bytes(baseline_deleted)
+    check(run(machine_b) == 0, "Комплект: промежуточный diff с обратными операциями создан")
+    edit(machine_b / "docs/unicode.md", "Привет", "Привет\nAFTER_SKIP")
+    check(run(machine_b) == 0, "Комплект: последний diff после пропуска создан")
+    final_manifest = latest_manifest(machine_b)
+    final_payload = json.loads(final_manifest.read_text(encoding="utf-8"))
+    final_files = [path for part in final_payload["parts"] for path in part["files"]]
+    check("app/changed.py" in final_files and "app/delete.py" in final_files, "Комплект: возврат baseline и восстановление удалённого остаются секциями")
+    check("app/new.py" in final_payload["deleted"], "Комплект: удаление ранее созданного файла сохранено")
+    check(main(["-s", str(final_manifest), "--dest", str(machine_a)]) == 0, "Комплект: последний diff применён после пропуска промежуточного")
+    check((machine_a / "app/changed.py").read_bytes() == files["app/changed.py"], "Комплект: возврат baseline-содержимого применён")
+    check(not (machine_a / "app/new.py").exists(), "Комплект: ранее созданный файл удалён после пропуска")
+    check((machine_a / "app/delete.py").read_bytes() == files["app/delete.py"], "Комплект: ранее удалённый baseline-файл восстановлен")
+    check("AFTER_SKIP" in (machine_a / "docs/unicode.md").read_text(encoding="utf-8"), "Комплект: последующая правка применена")
+    check("CONFLICT = 3" in (machine_a / "app/conflict.py").read_text(encoding="utf-8"), "Комплект: разрешение конфликта сохранено")
+
+
+def check_partitioned_empty_diffs(tmp: Path) -> None:
+    """Пустой и deletion-only diff в одной комплектной части."""
+    machine_a = tmp / "EmptyPartsA" / "proj"
+    machine_b = tmp / "EmptyPartsB" / "proj"
+    (machine_a / "app").mkdir(parents=True)
+    (machine_a / "app/a.py").write_text("A = 1\n", encoding="utf-8")
+    (machine_a / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+    run(machine_a)
+    configure_partitioning(machine_a, 250)
+    check(run(machine_a) == 0, "Комплект empty: full создан")
+    check(main(["-r", str(latest_manifest(machine_a)), "--dest", str(machine_b)]) == 0, "Комплект empty: restore выполнен")
+    run(machine_b)
+    configure_partitioning(machine_b, 250)
+
+    check(run(machine_b) == 0, "Комплект empty: пустой diff создан")
+    empty_manifest = latest_manifest(machine_b)
+    empty_payload = json.loads(empty_manifest.read_text(encoding="utf-8"))
+    empty = load_context_source(empty_manifest)
+    check(len(empty_payload["parts"]) == 1 and empty_payload["parts"][0]["files"] == [], "Комплект empty: одна часть без секций")
+    check(not empty.files and not empty.deleted_files, "Комплект empty: нет операций")
+    before = (machine_a / "app/a.py").read_bytes()
+    check(main(["-s", str(empty_manifest), "--dest", str(machine_a)]) == 0, "Комплект empty: no-op sync успешен")
+    check((machine_a / "app/a.py").read_bytes() == before, "Комплект empty: файл не изменён")
+
+    (machine_b / "app/a.py").unlink()
+    check(run(machine_b) == 0, "Комплект deletion-only: diff создан")
+    deletion_manifest = latest_manifest(machine_b)
+    deletion_payload = json.loads(deletion_manifest.read_text(encoding="utf-8"))
+    check(len(deletion_payload["parts"]) == 1 and deletion_payload["parts"][0]["files"] == [], "Комплект deletion-only: одна часть без секций")
+    check(deletion_payload["deleted"] == ["app/a.py"], "Комплект deletion-only: manifest deleted полный")
+    check(main(["-s", str(deletion_manifest), "--dest", str(machine_a)]) == 0, "Комплект deletion-only: sync успешен")
+    check(not (machine_a / "app/a.py").exists(), "Комплект deletion-only: удаление применено")
+
+
 #: Файлы с ФИО в разных контекстах: код, docstring, комментарии, JSON, markdown.
 PERSON_FILES: dict[str, str] = {
     "app/team.py": (
@@ -886,6 +1106,12 @@ def main_test() -> int:
 
     print("\n[12b] Пустой diff и no-op sync")
     check_empty_diff_cycle(tmp)
+
+    print("\n[12c] Комплектные full/diff А → Б → А")
+    check_partitioned_sync_cycle(tmp)
+
+    print("\n[12d] Комплектные empty/deletion-only diff")
+    check_partitioned_empty_diffs(tmp)
 
     print("\n[13] ФИО: маскирование, восстановление и перенос")
     check_persons_cycle(tmp)

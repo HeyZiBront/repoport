@@ -8,7 +8,8 @@ from pathlib import Path
 
 from repoport import CONFIG_DIR_NAME, PROJECT_NAME
 from repoport.cli.common import EXIT_ERROR, EXIT_OK, _resolve_base_dir
-from repoport.context.parser import ContextFormatError, load_context
+from repoport.context.parser import ContextFormatError
+from repoport.context.parts import load_context_source
 from repoport.masking import MaskMap, MaskMapFormatError
 from repoport.project.config import get_mask_map_path
 from repoport.transfer.paths import UnsafePathError
@@ -61,7 +62,7 @@ def command_sync(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     try:
-        parsed = load_context(context_path)
+        parsed = load_context_source(context_path)
     except ContextFormatError as error:
         print(f"[ОШИБКА] Файл {context_path} не разобран: {error}", file=sys.stderr)
         return EXIT_ERROR

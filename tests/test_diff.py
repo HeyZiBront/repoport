@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from repoport import CONFIG_DIR_NAME  # noqa: E402
 from repoport.cli import main  # noqa: E402
 from repoport.context.parser import ContextFormatError, parse_context  # noqa: E402
+from repoport.context.parts import load_context_source  # noqa: E402
 from repoport.context.render import (  # noqa: E402
     render_diff_markdown,
     render_file_section,
@@ -36,6 +37,7 @@ from repoport.transfer.state import (  # noqa: E402
     StateFormatError,
     compute_diff_id,
     load_restore_info,
+    load_snapshot,
     save_restore_info,
     sha256_text,
 )
@@ -509,6 +511,91 @@ class DiffOperationsTest(unittest.TestCase):
                 (machine_a / "doomed.py").read_text(encoding="utf-8"),
                 "ORIGINAL\n",
             )
+
+    def test_split_false_preserves_diff_id_operations_and_touched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            machine_a, machine_b = self._restore_machines(root, {"a.py": "ORIGINAL\n"})
+            del machine_a
+            (machine_b / "a.py").write_text("CHANGED\n", encoding="utf-8")
+            first = self._generate_diff(machine_b)
+            first_text = first.read_text(encoding="utf-8")
+            first_info = load_restore_info(machine_b)
+            config_path = machine_b / CONFIG_DIR_NAME / "config.toml"
+            config_path.write_text(
+                config_path.read_text(encoding="utf-8").replace(
+                    "max_chars = 100000", "max_chars = 1"
+                ),
+                encoding="utf-8",
+            )
+
+            second = self._generate_diff(machine_b)
+            second_text = second.read_text(encoding="utf-8")
+            second_info = load_restore_info(machine_b)
+
+            self.assertEqual(second_text.split("\n", 1)[1], first_text.split("\n", 1)[1])
+            self.assertEqual(
+                parse_context(second_text).context_id,
+                parse_context(first_text).context_id,
+            )
+            self.assertIsNotNone(first_info)
+            self.assertIsNotNone(second_info)
+            assert first_info is not None and second_info is not None
+            self.assertEqual(second_info.touched_files, first_info.touched_files)
+
+    def test_single_and_bundle_diff_have_same_operations_id_and_touched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            single_a, single_b = self._restore_machines(
+                root / "single", {"a.py": "OLD\n", "deleted.py": "DELETE\n"}
+            )
+            bundle_a, bundle_b = self._restore_machines(
+                root / "bundle", {"a.py": "OLD\n", "deleted.py": "DELETE\n"}
+            )
+            for machine in (single_b, bundle_b):
+                (machine / "a.py").write_text("NEW\n" * 10, encoding="utf-8")
+                (machine / "new.py").write_text("CREATED\n" * 10, encoding="utf-8")
+                (machine / "deleted.py").unlink()
+            config_path = bundle_b / CONFIG_DIR_NAME / "config.toml"
+            config_path.write_text(
+                config_path.read_text(encoding="utf-8")
+                .replace("split = false", "split = true")
+                .replace("max_chars = 100000", "max_chars = 120"),
+                encoding="utf-8",
+            )
+
+            single_path = self._generate_diff(single_b)
+            self._generate_diff(bundle_b)
+            bundle_path = bundle_b / CONFIG_DIR_NAME / "context" / "manifest.json"
+            single = parse_context(single_path.read_text(encoding="utf-8"))
+            bundle = load_context_source(bundle_path)
+
+            self.assertEqual(bundle.context_id, single.context_id)
+            self.assertEqual(bundle.base_id, single.base_id)
+            self.assertEqual(bundle.files, single.files)
+            self.assertEqual(bundle.deleted_files, single.deleted_files)
+            single_info = load_restore_info(single_b)
+            bundle_info = load_restore_info(bundle_b)
+            self.assertIsNotNone(single_info)
+            self.assertIsNotNone(bundle_info)
+            assert single_info is not None and bundle_info is not None
+            self.assertEqual(bundle_info.touched_files, single_info.touched_files)
+            self.assertEqual(bundle_info.files, single_info.files)
+            self.assertEqual(bundle_info.hashes, single_info.hashes)
+
+            self._sync(single_a, single_path)
+            self._sync(bundle_a, bundle_path)
+            single_snapshot = load_snapshot(single_a, single.base_id)
+            bundle_snapshot = load_snapshot(bundle_a, bundle.base_id)
+            self.assertIsNotNone(single_snapshot)
+            self.assertIsNotNone(bundle_snapshot)
+            assert single_snapshot is not None and bundle_snapshot is not None
+            self.assertEqual(bundle_snapshot.files, single_snapshot.files)
+            for rel_path in ("a.py", "new.py"):
+                self.assertEqual(
+                    (bundle_a / rel_path).read_bytes(), (single_a / rel_path).read_bytes()
+                )
+            self.assertFalse((bundle_a / "deleted.py").exists())
 
     def test_diff_id_depends_on_base_and_deletions(self) -> None:
         files = [("app/a.py", "new\n")]

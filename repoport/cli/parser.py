@@ -15,13 +15,14 @@ SYNC_FLAGS = ("-s", "--sync")
 
 HELP_USAGE = f"""\
 {PROJECT_NAME} [init | md] [параметры]
-       {PROJECT_NAME} -r ФАЙЛ.md [--dest ПАПКА] [--force]
+       {PROJECT_NAME} -r ФАЙЛ.md|manifest.json [--dest ПАПКА] [--force]
        {PROJECT_NAME} -a [ПАПКА]
-       {PROJECT_NAME} -s ФАЙЛ.md [--dest ПАПКА] [--force]"""
+       {PROJECT_NAME} -s ФАЙЛ.md|manifest.json [--dest ПАПКА] [--force]"""
 
 HELP_DESCRIPTION = """\
-Собирает проект в один markdown-файл для AI (секреты маскируются),
-восстанавливает проект из такого файла и переносит изменения обратно.
+Собирает проект в один markdown-файл или комплект частей для AI
+(секреты маскируются), восстанавливает проект из такого файла или
+full-комплекта и переносит изменения обратно.
 
 Без команды выполняется md."""
 
@@ -34,6 +35,7 @@ HELP_EPILOG = f"""\
     {PROJECT_NAME}
         2-й запуск: записывает {CONFIG_DIR_NAME}/context.md (дата и время — в первой строке)
     {PROJECT_NAME} md --base ~/Projects/my-app --output ~/Desktop/context.md
+        При context.split = true --output задаёт каталог с manifest.json и частями.
     {PROJECT_NAME} --prompt rpa
         Использовать встроенный промпт для паспорта RPA-бота.
 
@@ -42,6 +44,8 @@ HELP_EPILOG = f"""\
         Создаёт папку ./<имя проекта> в текущей папке.
     {PROJECT_NAME} -r ~/Downloads/context.md --dest ~/Projects/my-app
         Восстанавливает в указанную папку.
+    {PROJECT_NAME} -r ~/Downloads/context/manifest.json --dest ~/Projects/my-app
+        Восстанавливает full-комплект; отдельная часть и diff-комплект запрещены.
     {PROJECT_NAME} -r "C:\\Users\\me\\Downloads\\context.md" --dest D:\\Projects\\my-app
         Windows: путь с пробелами берите в кавычки.
 
@@ -125,10 +129,11 @@ def build_parser() -> argparse.ArgumentParser:
     restore_group.add_argument(
         *RESTORE_FLAGS,
         dest="restore",
-        metavar="ФАЙЛ.md",
+        metavar="ФАЙЛ.md|manifest.json",
         default="",
         help=(
-            "Восстановить проект только из полного файла контекста (diff не подходит).\n"
+            "Восстановить проект только из полного файла контекста или\n"
+            "full-комплекта manifest.json (diff и отдельные части не подходят).\n"
             "Плейсхолдеры вида __MASK_URL_01__ остаются как есть,\n"
             f"для них создаётся {CONFIG_DIR_NAME}/mask_map.json с пустыми значениями.\n"
             "Если корневого AGENTS.md нет, он создаётся с промптом для coding-агентов.\n"
@@ -175,10 +180,11 @@ def build_parser() -> argparse.ArgumentParser:
     sync_group.add_argument(
         *SYNC_FLAGS,
         dest="sync",
-        metavar="ФАЙЛ.md",
+        metavar="ФАЙЛ.md|manifest.json",
         default="",
         help=(
-            "Применить к проекту полный контекст или diff с другой машины\n"
+            "Применить к проекту полный контекст или diff с другой машины,\n"
+            "одиночный Markdown либо комплект через manifest.json.\n"
             "поверх выгрузки этого проекта: создать, изменить и удалить\n"
             "файлы, подставить настоящие значения. Файлы, изменённые здесь\n"
             "после выгрузки, не трогаются и показываются как конфликты."
@@ -214,7 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     md_parser = subparsers.add_parser(
         "md",
-        usage=f"{PROJECT_NAME} md [--base ПАПКА] [--output ФАЙЛ.md] [--prompt ИМЯ]",
+        usage=f"{PROJECT_NAME} md [--base ПАПКА] [--output ФАЙЛ.md|КАТАЛОГ] [--prompt ИМЯ]",
         add_help=False,
         formatter_class=_HelpFormatter,
         help="Собрать полный контекст или diff в восстановленном проекте.",
@@ -232,10 +238,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--output",
         type=str,
         default="",
-        metavar="ФАЙЛ.md",
+        metavar="ФАЙЛ.md|КАТАЛОГ",
         help=(
             f"Выходной файл. По умолчанию: {CONFIG_DIR_NAME}/{DEFAULT_OUTPUT_FILE_NAME}\n"
-            "(перезаписывается при каждой генерации)."
+            "При [context].split = true задаёт каталог комплекта, по умолчанию:\n"
+            f"{CONFIG_DIR_NAME}/context/ с manifest.json и part-NNN.md.\n"
+            "Каталог комплекта не должен совпадать с корнем --base.\n"
+            "Одиночный файл перезаписывается при каждой генерации."
         ),
     )
     md_parser.add_argument(

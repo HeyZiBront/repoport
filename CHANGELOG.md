@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.0.0]
+
 ### Добавлено
 
 - Настройки `[context].split` и `[context].max_chars`: однопроходное разбиение

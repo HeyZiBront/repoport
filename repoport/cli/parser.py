@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import sys
+from typing import NoReturn
 
 from repoport import CONFIG_DIR_NAME, PROJECT_NAME, __version__
 from repoport.project.config import DEFAULT_OUTPUT_FILE_NAME
@@ -83,6 +85,15 @@ HELP_EPILOG = f"""\
 OPTIONS_TITLE = "параметры"
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    """Парсер аргументов с единым оформлением ошибок командной строки."""
+
+    def error(self, message: str) -> NoReturn:
+        """Печатает использование и ошибку, затем завершает разбор с кодом 2."""
+        self.print_usage(sys.stderr)
+        self.exit(2, f"[ОШИБКА]: {message}\n")
+
+
 class _HelpFormatter(argparse.RawTextHelpFormatter):
     """Форматтер справки: сохраняет переводы строк и пишет «Использование:»."""
 
@@ -111,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
     Returns:
         argparse.ArgumentParser: настроенный парсер.
     """
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog=PROJECT_NAME,
         usage=HELP_USAGE,
         description=HELP_DESCRIPTION,

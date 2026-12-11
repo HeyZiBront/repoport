@@ -115,15 +115,16 @@ class CliApplyOutputTest(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertEqual(
                 stdout.getvalue(),
-                "[OK] Подставлено значений: 4, изменено файлов: 2\n"
-                "[i] Заполнено из mask_map.json: 2 — подставлены в файлах:\n"
-                "   __MASK_URL_01__  (app/a.py)\n"
-                "   __MASK_URL_01__  (app/b.py)\n"
-                "   __MASK_URL_02__  (app/b.py)\n"
-                "[i] Не заполнено в mask_map.json: 1 — остались в файлах:\n"
-                "   __MASK_URL_03__  (app/b.py)\n"
-                "[ВНИМАНИЕ] Плейсхолдеров нет в mask_map.json: 1:\n"
-                "   __MASK_URL_04__  (app/b.py)\n",
+                "[ГОТОВО]: Значения подставлены: 4\n"
+                "  Изменено файлов: 2\n"
+                "[ИНФО]: Значения из mask_map.json подставлены: 2\n"
+                "    - __MASK_URL_01__: app/a.py\n"
+                "    - __MASK_URL_01__: app/b.py\n"
+                "    - __MASK_URL_02__: app/b.py\n"
+                "[ВНИМАНИЕ]: Плейсхолдеры без значений в mask_map.json: 1\n"
+                "    - __MASK_URL_03__: app/b.py\n"
+                "[ВНИМАНИЕ]: Плейсхолдеры отсутствуют в mask_map.json: 1\n"
+                "    - __MASK_URL_04__: app/b.py\n",
             )
 
     def test_apply_omits_filled_block_without_replacements(self) -> None:
@@ -145,10 +146,10 @@ class CliApplyOutputTest(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertEqual(
                 stdout.getvalue(),
-                "[i] Не заполнено в mask_map.json: 1 — остались в файлах:\n"
-                "   __MASK_URL_01__  (app/a.py)\n",
+                "[ВНИМАНИЕ]: Плейсхолдеры без значений в mask_map.json: 1\n"
+                "    - __MASK_URL_01__: app/a.py\n",
             )
-            self.assertNotIn("[i] Заполнено из", stdout.getvalue())
+            self.assertNotIn("[ИНФО]: Значения из", stdout.getvalue())
 
 
 class CliDiffTest(unittest.TestCase):
@@ -195,9 +196,9 @@ class CliDiffTest(unittest.TestCase):
             self.assertEqual(result, 1)
             self.assertEqual(
                 stderr.getvalue(),
-                "[ОШИБКА] Невозможно создать diff: сведения о восстановлении не содержат "
-                "согласованных базовых хешей. Повторите восстановление из исходного полного "
-                "контекста текущей версией.\n",
+                "[ОШИБКА]: Невозможно создать diff: "
+                "базовые хеши отсутствуют или несогласованы\n"
+                "  Повторите восстановление из исходного полного контекста текущей версией\n",
             )
             self.assertNotIn("Предварительная оценка", stdout.getvalue())
             self.assertFalse((base_dir / CONFIG_DIR_NAME / "context.md").exists())
@@ -214,8 +215,8 @@ class CliDiffTest(unittest.TestCase):
             self.assertEqual(result, 1)
             self.assertEqual(
                 stderr.getvalue(),
-                "[ОШИБКА] Невозможно создать diff: в сведениях о восстановлении отсутствует "
-                "идентификатор базовой выгрузки.\n",
+                "[ОШИБКА]: Невозможно создать diff: "
+                "не указан идентификатор базовой выгрузки\n",
             )
 
     def test_default_prompt_is_not_loaded_on_restored_project(self) -> None:
@@ -272,11 +273,11 @@ class CliDiffTest(unittest.TestCase):
                     result = main(["md", "--base", str(base_dir)])
 
             self.assertEqual(result, 0)
-            self.assertIn("[OK] Diff записан в ", stdout.getvalue())
-            self.assertIn("Файлов с содержимым: 2, удалённых файлов: 1", stdout.getvalue())
+            self.assertIn("[ГОТОВО]: Diff записан: ", stdout.getvalue())
+            self.assertIn("Файлов с содержимым: 2\n  Удалённых файлов: 1", stdout.getvalue())
             content = (base_dir / CONFIG_DIR_NAME / "context.md").read_text(encoding="utf-8")
             self.assertIn(
-                f"   Размер контекста: {len(content)} символов, "
+                f"  Размер контекста: {len(content)} символов, "
                 f"{len(content.encode('utf-8'))} байт (UTF-8)\n",
                 stdout.getvalue(),
             )
@@ -291,7 +292,7 @@ class CliDiffTest(unittest.TestCase):
                     result = main(["md", "--base", str(base_dir)])
 
             self.assertEqual(result, 0)
-            self.assertIn("Файлов с содержимым: 0, удалённых файлов: 0", stdout.getvalue())
+            self.assertIn("Файлов с содержимым: 0\n  Удалённых файлов: 0", stdout.getvalue())
 
     def test_full_output_contains_actual_character_and_byte_size(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -309,7 +310,7 @@ class CliDiffTest(unittest.TestCase):
             content = (base_dir / CONFIG_DIR_NAME / "context.md").read_text(encoding="utf-8")
             self.assertEqual(result, 0)
             self.assertIn(
-                f"   Размер контекста: {len(content)} символов, "
+                f"  Размер контекста: {len(content)} символов, "
                 f"{len(content.encode('utf-8'))} байт (UTF-8)\n",
                 stdout.getvalue(),
             )
@@ -328,7 +329,7 @@ class CliDiffTest(unittest.TestCase):
                     result = main(["md", "--base", str(base_dir)])
 
             self.assertEqual(result, 0)
-            self.assertIn("[OK] Контекст записан в ", stdout.getvalue())
+            self.assertIn("[ГОТОВО]: Контекст записан: ", stdout.getvalue())
             self.assertNotIn("Diff записан", stdout.getvalue())
             self.assertNotIn("Файлов с содержимым", stdout.getvalue())
 
@@ -351,8 +352,8 @@ class CliDiffTest(unittest.TestCase):
             self.assertEqual(result, 1)
             self.assertEqual(
                 stderr.getvalue(),
-                f"[ОШИБКА] Файл {context_path} содержит diff и не может использоваться "
-                "для восстановления проекта. Используйте его с -s.\n",
+                f"[ОШИБКА]: Diff не подходит для восстановления проекта: {context_path}\n"
+                f"  Примените его к существующему проекту: repoport -s {context_path}\n",
             )
             self.assertFalse(destination.exists())
 
@@ -382,6 +383,32 @@ class CliDiffTest(unittest.TestCase):
                 build_parser().parse_args(_normalize_argv(["--full"]))
 
         self.assertEqual(result.exception.code, 2)
+
+    def test_argument_errors_use_common_prefix(self) -> None:
+        cases = (
+            (
+                ["-r", "one.md", "-s", "two.md"],
+                "Параметры -r и -s нельзя использовать вместе",
+            ),
+            (
+                ["-r", "one.md", "md"],
+                "Параметр -r нельзя использовать вместе с командой md",
+            ),
+            (
+                ["--dest", "project"],
+                "Параметры --dest и --force используются только с -r или -s",
+            ),
+        )
+        for argv, message in cases:
+            with self.subTest(argv=argv):
+                stderr = StringIO()
+                with redirect_stderr(stderr):
+                    with self.assertRaises(SystemExit) as result:
+                        main(argv)
+
+                self.assertEqual(result.exception.code, 2)
+                self.assertIn("Использование:", stderr.getvalue())
+                self.assertTrue(stderr.getvalue().endswith(f"[ОШИБКА]: {message}\n"))
 
 
 class CliContextPartsTest(unittest.TestCase):
@@ -441,14 +468,14 @@ class CliContextPartsTest(unittest.TestCase):
             ]
             total_chars = sum(len(text) for text in texts)
             total_bytes = sum(len(text.encode("utf-8")) for text in texts)
-            self.assertIn(f"(частей: {len(texts)})", stdout)
+            self.assertIn(f"  Частей: {len(texts)}\n", stdout)
             self.assertIn(
-                f"   Размер контекста: {total_chars} символов, {total_bytes} байт (UTF-8)\n",
+                f"  Размер контекста: {total_chars} символов, {total_bytes} байт (UTF-8)\n",
                 stdout,
             )
             for part, text in zip(payload["parts"], texts):
                 self.assertIn(
-                    f"   {part['name']}: {len(text)} символов, "
+                    f"    - {part['name']}: {len(text)} символов, "
                     f"{len(text.encode('utf-8'))} байт (UTF-8)\n",
                     stdout,
                 )
@@ -478,9 +505,9 @@ class CliContextPartsTest(unittest.TestCase):
                 for part in payload["parts"]
             ]
             self.assertEqual(payload["mode"], "diff")
-            self.assertIn("Файлов с содержимым: 1, удалённых файлов: 1", stdout)
+            self.assertIn("Файлов с содержимым: 1\n  Удалённых файлов: 1", stdout)
             self.assertIn(
-                f"   Размер контекста: {sum(len(text) for text in texts)} символов, "
+                f"  Размер контекста: {sum(len(text) for text in texts)} символов, "
                 f"{sum(len(text.encode('utf-8')) for text in texts)} байт (UTF-8)\n",
                 stdout,
             )
@@ -496,8 +523,12 @@ class CliContextPartsTest(unittest.TestCase):
             self.assertEqual(result, 0, stderr)
             part = base_dir / CONFIG_DIR_NAME / "context" / "part-001.md"
             size = len(part.read_text(encoding="utf-8"))
-            self.assertEqual(stdout.count("[ВНИМАНИЕ] part-001.md:"), 1)
-            self.assertIn(f"[ВНИМАНИЕ] part-001.md: {size} символов, лимит 100", stdout)
+            self.assertEqual(stdout.count("[ВНИМАНИЕ]: Превышен лимит части part-001.md:"), 1)
+            self.assertIn(
+                f"[ВНИМАНИЕ]: Превышен лимит части part-001.md: {size} символов "
+                "при лимите 100",
+                stdout,
+            )
 
     def test_output_is_file_or_directory_by_split(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -522,8 +553,8 @@ class CliContextPartsTest(unittest.TestCase):
 
             self.assertEqual(result, 1)
             self.assertEqual(output.read_text(encoding="utf-8"), "keep")
-            self.assertIn("укажите каталог", stderr)
-            self.assertNotIn("[OK]", stdout)
+            self.assertIn("должен быть каталогом", stderr)
+            self.assertNotIn("[ГОТОВО]", stdout)
 
     def test_bundle_output_project_root_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -548,7 +579,7 @@ class CliContextPartsTest(unittest.TestCase):
 
                     self.assertEqual(result, 1)
                     self.assertIn("не должен совпадать с корнем проекта", stderr)
-                    self.assertNotIn("[OK]", stdout)
+                    self.assertNotIn("[ГОТОВО]", stdout)
                     self.assertFalse((base_dir / "manifest.json").exists())
                     self.assertFalse((base_dir / "part-001.md").exists())
                     after = {
@@ -606,7 +637,7 @@ class CliContextPartsTest(unittest.TestCase):
             before = {name: (output_dir / name).read_bytes() for name in old_names}
             result, stdout, _ = self._run(base_dir)
             self.assertEqual(result, 1)
-            self.assertNotIn("[OK]", stdout)
+            self.assertNotIn("[ГОТОВО]", stdout)
             self.assertEqual(
                 {name: (output_dir / name).read_bytes() for name in old_names}, before
             )
@@ -628,7 +659,7 @@ class CliContextPartsTest(unittest.TestCase):
 
             self.assertEqual(result, 1)
             self.assertIn("пустой полный snapshot", stderr)
-            self.assertNotIn("[OK]", stdout)
+            self.assertNotIn("[ГОТОВО]", stdout)
             self.assertFalse((base_dir / CONFIG_DIR_NAME / "context").exists())
 
     def test_single_part_split_still_creates_manifest(self) -> None:

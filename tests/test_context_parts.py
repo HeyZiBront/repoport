@@ -708,7 +708,7 @@ class ManifestValidationTest(unittest.TestCase):
                 result = main(["-r", str(manifest), "--dest", str(destination)])
 
             self.assertEqual(result, 1)
-            self.assertIn("содержит diff", stderr.getvalue())
+            self.assertIn("Diff не подходит для восстановления проекта", stderr.getvalue())
             self.assertFalse(destination.exists())
 
     def test_edited_part_content_does_not_require_manifest_change(self) -> None:

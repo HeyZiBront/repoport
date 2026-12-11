@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from repoport import CONFIG_DIR_NAME, PROJECT_NAME
 from repoport.cli.common import EXIT_ERROR, EXIT_OK, _resolve_base_dir
+from repoport.context.parser import ContextFormatError
+from repoport.context.parts import (
+    MANIFEST_FILE_NAME,
+    ContextBundle,
+    _read_manifest,
+    manifest_payload,
+    render_context_parts,
+)
 from repoport.context.render import render_diff_markdown, render_markdown
 from repoport.masking import (
     HostRule,
@@ -69,22 +79,24 @@ from repoport.transfer.state import (
 )
 
 
-def _resolve_output_path(base_dir: Path, output: str) -> Path:
+def _resolve_output_path(base_dir: Path, output: str, split: bool = False) -> Path:
     """
-    Вычисляет путь выходного файла.
+    Вычисляет путь выходного файла или каталога комплекта.
 
-    Без --output — ``.repoport/context.md``, файл перезаписывается при
-    каждой генерации. Явно заданный путь используется как есть.
+    Без --output — ``.repoport/context.md`` в одиночном режиме и
+    ``.repoport/context/`` при split. Явно заданный путь используется как есть.
 
     Args:
         base_dir: корень проекта.
         output: значение аргумента --output (может быть пустым).
+        split: выбран ли вывод комплектом частей.
 
     Returns:
-        Path: абсолютный путь выходного файла.
+        Path: абсолютный путь выходного файла или каталога.
     """
     if not output:
-        return get_config_dir(base_dir) / DEFAULT_OUTPUT_FILE_NAME
+        target = "context" if split else DEFAULT_OUTPUT_FILE_NAME
+        return get_config_dir(base_dir) / target
 
     output_path = Path(output).expanduser()
     if not output_path.is_absolute():
@@ -94,14 +106,14 @@ def _resolve_output_path(base_dir: Path, output: str) -> Path:
 
 def _exclude_output(file_filter: FileFilter, output_file: Path) -> FileFilter:
     """
-    Исключает выходной файл из контекста, если он лежит внутри проекта.
+    Исключает выходной файл или каталог из контекста внутри проекта.
 
     Иначе при ``--output context.md`` предыдущий контекст попадал бы
-    в следующий.
+    в следующий; то же относится к частям и manifest в выходном каталоге.
 
     Args:
         file_filter: фильтр файлов проекта.
-        output_file: абсолютный путь выходного файла.
+        output_file: абсолютный путь выходного файла или каталога.
 
     Returns:
         FileFilter: фильтр с дополнительным правилом-путём.
@@ -247,6 +259,45 @@ def _print_masking_stats(
         print(f"   Карта маскирования обновлена: {mask_map_path}")
 
 
+def _write_context_bundle(output_dir: Path, bundle: ContextBundle) -> None:
+    """Записывает части и manifest, затем удаляет устаревшие перечисленные части."""
+    manifest_path = output_dir / MANIFEST_FILE_NAME
+    old_part_names: tuple[str, ...] = ()
+    if manifest_path.exists():
+        old_part_names = tuple(part.name for part in _read_manifest(manifest_path).parts)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for part in bundle.parts:
+        (output_dir / part.filename).write_bytes(part.text.encode("utf-8"))
+
+    payload = json.dumps(
+        manifest_payload(bundle), ensure_ascii=False, indent=2, sort_keys=True
+    ) + "\n"
+    temporary_manifest = output_dir / f"{MANIFEST_FILE_NAME}.tmp"
+    temporary_manifest.write_bytes(payload.encode("utf-8"))
+    os.replace(temporary_manifest, manifest_path)
+
+    new_part_names = {part.filename for part in bundle.parts}
+    for old_name in old_part_names:
+        if old_name not in new_part_names:
+            (output_dir / old_name).unlink(missing_ok=True)
+
+
+def _print_bundle_sizes(bundle: ContextBundle) -> None:
+    """Печатает суммарный и почастевой размеры без учёта manifest."""
+    total_chars = sum(len(part.text) for part in bundle.parts)
+    total_bytes = sum(len(part.text.encode("utf-8")) for part in bundle.parts)
+    print(f"   Размер контекста: {total_chars} символов, {total_bytes} байт (UTF-8)")
+    for part in bundle.parts:
+        size_bytes = len(part.text.encode("utf-8"))
+        print(f"   {part.filename}: {len(part.text)} символов, {size_bytes} байт (UTF-8)")
+        if len(part.text) > bundle.max_chars:
+            print(
+                f"[ВНИМАНИЕ] {part.filename}: {len(part.text)} символов, "
+                f"лимит {bundle.max_chars}"
+            )
+
+
 def command_md(args: argparse.Namespace) -> int:
     """
     Выполняет команду ``md``: собирает полный контекст или накопительный diff.
@@ -319,7 +370,21 @@ def command_md(args: argparse.Namespace) -> int:
         if restore_info is not None
         else frozenset()
     )
-    output_file = _resolve_output_path(base_dir, args.output)
+    output_file = _resolve_output_path(base_dir, args.output, settings.context_split)
+    if settings.context_split and output_file.resolve() == base_dir:
+        print(
+            f"[ОШИБКА] Каталог комплекта {output_file} не должен совпадать "
+            f"с корнем проекта {base_dir}; укажите другой каталог.",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    if settings.context_split and output_file.is_file():
+        print(
+            f"[ОШИБКА] Выходной путь {output_file} является файлом; "
+            "при context.split = true укажите каталог.",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
     file_filter = _exclude_output(
         FileFilter.from_settings(base_dir, settings, forced_files), output_file
     )
@@ -415,25 +480,45 @@ def command_md(args: argparse.Namespace) -> int:
         "date": now.strftime("%d.%m.%Y"),
         "time": now.strftime("%H:%M"),
     }
-    if restore_info is None:
-        context_id = compute_context_id(
-            [(file.rel_path, file.text) for file in masked_snapshot.files]
-        )
-        meta["id"] = context_id
-        content = render_markdown(masked_snapshot, prompt_header=prompt_header, meta=meta)
-    else:
-        diff_snapshot = select_snapshot_files(masked_snapshot, changed_paths)
-        context_id = compute_diff_id(
-            restore_info.base,
-            [(file.rel_path, file.text) for file in diff_snapshot.files],
-            deleted_paths,
-        )
-        meta["id"] = context_id
-        meta["base"] = restore_info.base
-        meta["mode"] = "diff"
-        content = render_diff_markdown(
-            diff_snapshot, deleted_paths, prompt_header=prompt_header, meta=meta
-        )
+    bundle: ContextBundle | None = None
+    content = ""
+    try:
+        if restore_info is None:
+            context_id = compute_context_id(
+                [(file.rel_path, file.text) for file in masked_snapshot.files]
+            )
+            meta["id"] = context_id
+            if settings.context_split:
+                bundle = render_context_parts(
+                    masked_snapshot, prompt_header, meta, settings.context_max_chars
+                )
+            else:
+                content = render_markdown(masked_snapshot, prompt_header=prompt_header, meta=meta)
+        else:
+            diff_snapshot = select_snapshot_files(masked_snapshot, changed_paths)
+            context_id = compute_diff_id(
+                restore_info.base,
+                [(file.rel_path, file.text) for file in diff_snapshot.files],
+                deleted_paths,
+            )
+            meta["id"] = context_id
+            meta["base"] = restore_info.base
+            meta["mode"] = "diff"
+            if settings.context_split:
+                bundle = render_context_parts(
+                    diff_snapshot,
+                    prompt_header,
+                    meta,
+                    settings.context_max_chars,
+                    deleted_paths,
+                )
+            else:
+                content = render_diff_markdown(
+                    diff_snapshot, deleted_paths, prompt_header=prompt_header, meta=meta
+                )
+    except ValueError as error:
+        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        return EXIT_ERROR
 
     save_pending(base_dir, still_pending)
     save_snapshot(
@@ -455,22 +540,44 @@ def command_md(args: argparse.Namespace) -> int:
             ),
         )
 
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-    # Запись байтами: на Windows write_text превращает \n в \r\n, и контекст
-    # отличался бы от собранного на macOS/Linux (newline= есть только с 3.10).
-    output_file.write_bytes(content.encode("utf-8"))
+    try:
+        if bundle is not None:
+            _write_context_bundle(output_file, bundle)
+        else:
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            # Запись байтами: на Windows write_text превращает \n в \r\n, и контекст
+            # отличался бы от собранного на macOS/Linux (newline= есть только с 3.10).
+            output_file.write_bytes(content.encode("utf-8"))
+    except (ContextFormatError, OSError) as error:
+        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        return EXIT_ERROR
 
     if settings.mask_enabled:
         _print_masking_stats(stats, pruned, saved, mask_map.path)
 
-    if restore_info is None:
-        print(f"[OK] Контекст записан в {output_file}")
+    if bundle is not None:
+        label = "Diff" if restore_info is not None else "Контекст"
+        print(f"[OK] {label} записан в {output_file} (частей: {len(bundle.parts)})")
         print(f"   Идентификатор выгрузки: {context_id}")
+        if restore_info is not None:
+            print(
+                f"   Файлов с содержимым: {len(changed_paths)}, "
+                f"удалённых файлов: {len(deleted_paths)}"
+            )
+        _print_bundle_sizes(bundle)
     else:
-        print(f"[OK] Diff записан в {output_file}")
-        print(f"   Идентификатор выгрузки: {context_id}")
+        if restore_info is None:
+            print(f"[OK] Контекст записан в {output_file}")
+            print(f"   Идентификатор выгрузки: {context_id}")
+        else:
+            print(f"[OK] Diff записан в {output_file}")
+            print(f"   Идентификатор выгрузки: {context_id}")
+            print(
+                f"   Файлов с содержимым: {len(changed_paths)}, "
+                f"удалённых файлов: {len(deleted_paths)}"
+            )
         print(
-            f"   Файлов с содержимым: {len(changed_paths)}, "
-            f"удалённых файлов: {len(deleted_paths)}"
+            f"   Размер контекста: {len(content)} символов, "
+            f"{len(content.encode('utf-8'))} байт (UTF-8)"
         )
     return EXIT_OK

@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from repoport import PROJECT_NAME
-from repoport.context.parser import ContextFormatError, load_context
+from repoport.context.parser import ContextFormatError
+from repoport.context.parts import load_context_source
 from repoport.masking import MaskMapFormatError
 from repoport.project.config import get_mask_map_path, init_agents_md, init_gitignore
 from repoport.transfer.paths import UnsafePathError
@@ -35,7 +36,7 @@ def command_restore(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     try:
-        parsed = load_context(context_path)
+        parsed = load_context_source(context_path)
     except ContextFormatError as error:
         print(f"[ОШИБКА] Файл {context_path} не разобран: {error}", file=sys.stderr)
         return EXIT_ERROR

@@ -117,6 +117,54 @@ class SettingsTest(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_settings(self.project)
 
+    def test_context_defaults(self) -> None:
+        self.write(
+            self.project / CONFIG_DIR_NAME / "config.toml",
+            "[mask]\nenabled = false\n",
+        )
+
+        settings = load_settings(self.project)
+
+        self.assertFalse(settings.context_split)
+        self.assertEqual(settings.context_max_chars, 100000)
+
+    def test_context_scalar_priority(self) -> None:
+        self.write(
+            self.tmp / "global" / "config.toml",
+            "[context]\nsplit = true\nmax_chars = 200000\n",
+        )
+        settings = load_settings(self.project)
+        self.assertTrue(settings.context_split)
+        self.assertEqual(settings.context_max_chars, 200000)
+
+        self.write(
+            self.project / CONFIG_DIR_NAME / "config.toml",
+            "[context]\nsplit = false\nmax_chars = 500\n",
+        )
+        settings = load_settings(self.project)
+        self.assertFalse(settings.context_split)
+        self.assertEqual(settings.context_max_chars, 500)
+
+    def test_context_split_must_be_boolean(self) -> None:
+        for value in ('"yes"', "1", "1.5", "[]"):
+            with self.subTest(value=value):
+                self.write(
+                    self.project / CONFIG_DIR_NAME / "config.toml",
+                    f"[context]\nsplit = {value}\n",
+                )
+                with self.assertRaises(ConfigError):
+                    load_settings(self.project)
+
+    def test_context_max_chars_must_be_positive_integer(self) -> None:
+        for value in ("true", '"100"', "1.5", "[]", "0", "-1"):
+            with self.subTest(value=value):
+                self.write(
+                    self.project / CONFIG_DIR_NAME / "config.toml",
+                    f"[context]\nsplit = false\nmax_chars = {value}\n",
+                )
+                with self.assertRaises(ConfigError):
+                    load_settings(self.project)
+
     def test_file_filter(self) -> None:
         settings = load_settings(self.project)
         file_filter = FileFilter.from_settings(

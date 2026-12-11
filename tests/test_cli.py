@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from repoport import CONFIG_DIR_NAME  # noqa: E402
 from repoport.cli import main  # noqa: E402
 from repoport.cli.parser import _normalize_argv, build_parser  # noqa: E402
+from repoport.context.parser import parse_context  # noqa: E402
 from repoport.project.config import GLOBAL_CONFIG_DIR_ENV  # noqa: E402
 from repoport.transfer.state import RestoreInfo, save_restore_info, sha256_text  # noqa: E402
 
@@ -273,6 +274,12 @@ class CliDiffTest(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertIn("[OK] Diff записан в ", stdout.getvalue())
             self.assertIn("Файлов с содержимым: 2, удалённых файлов: 1", stdout.getvalue())
+            content = (base_dir / CONFIG_DIR_NAME / "context.md").read_text(encoding="utf-8")
+            self.assertIn(
+                f"   Размер контекста: {len(content)} символов, "
+                f"{len(content.encode('utf-8'))} байт (UTF-8)\n",
+                stdout.getvalue(),
+            )
 
     def test_empty_diff_output_contains_zero_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -286,7 +293,28 @@ class CliDiffTest(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertIn("Файлов с содержимым: 0, удалённых файлов: 0", stdout.getvalue())
 
-    def test_full_context_success_output_is_unchanged(self) -> None:
+    def test_full_output_contains_actual_character_and_byte_size(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_dir = root / "proj"
+            base_dir.mkdir()
+            (base_dir / "unicode.py").write_text("TEXT = 'Привет 🙂'\n", encoding="utf-8")
+            stdout = StringIO()
+            with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(root / "global")}):
+                with redirect_stdout(StringIO()):
+                    main(["init", "--base", str(base_dir)])
+                with redirect_stdout(stdout):
+                    result = main(["md", "--base", str(base_dir)])
+
+            content = (base_dir / CONFIG_DIR_NAME / "context.md").read_text(encoding="utf-8")
+            self.assertEqual(result, 0)
+            self.assertIn(
+                f"   Размер контекста: {len(content)} символов, "
+                f"{len(content.encode('utf-8'))} байт (UTF-8)\n",
+                stdout.getvalue(),
+            )
+
+    def test_full_context_success_output_has_no_diff_counters(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             base_dir = root / "proj"
@@ -339,8 +367,13 @@ class CliDiffTest(unittest.TestCase):
         md_help = stdout.getvalue()
         self.assertIn("полный контекст или diff", help_text)
         self.assertIn("только из полного файла контекста", help_text)
+        self.assertIn("manifest.json", help_text)
+        self.assertIn("отдельные части", help_text)
         self.assertIn("накопительный diff", md_help)
         self.assertIn("без явного --prompt", md_help)
+        self.assertIn("КАТАЛОГ", md_help)
+        self.assertIn("[context].split = true", md_help)
+        self.assertIn("не должен совпадать с корнем --base", md_help)
         self.assertNotIn("--full", help_text + md_help)
 
     def test_full_mode_flag_does_not_exist(self) -> None:
@@ -349,6 +382,285 @@ class CliDiffTest(unittest.TestCase):
                 build_parser().parse_args(_normalize_argv(["--full"]))
 
         self.assertEqual(result.exception.code, 2)
+
+
+class CliContextPartsTest(unittest.TestCase):
+    """Проверки комплектной генерации, размеров и безопасной очистки."""
+
+    def _create_project(
+        self,
+        root: Path,
+        files: dict[str, str],
+        split: bool = True,
+        max_chars: int = 200,
+    ) -> Path:
+        """Создаёт настроенный временный проект без чтения реальных конфигов."""
+        base_dir = root / "proj"
+        for rel_path, text in files.items():
+            target = base_dir / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        config_dir = base_dir / CONFIG_DIR_NAME
+        config_dir.mkdir(parents=True, exist_ok=True)
+        (config_dir / "config.toml").write_text(
+            "[mask]\nenabled = false\n\n"
+            f"[context]\nsplit = {str(split).lower()}\nmax_chars = {max_chars}\n",
+            encoding="utf-8",
+        )
+        return base_dir
+
+    def _run(self, base_dir: Path, *args: str) -> tuple[int, str, str]:
+        """Запускает md с изолированным глобальным конфигом."""
+        stdout = StringIO()
+        stderr = StringIO()
+        with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(base_dir.parent / "global")}):
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                result = main(["md", "--base", str(base_dir), *args])
+        return result, stdout.getvalue(), stderr.getvalue()
+
+    def test_bundle_sizes_match_sum_and_exclude_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = self._create_project(
+                Path(tmp),
+                {
+                    "a.py": "a = 'Привет'\n" * 10,
+                    "b.py": "b = 2\n" * 10,
+                    "c.py": "c = 3\n" * 10,
+                },
+            )
+
+            result, stdout, stderr = self._run(base_dir)
+
+            self.assertEqual(result, 0, stderr)
+            output_dir = base_dir / CONFIG_DIR_NAME / "context"
+            payload = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertGreater(len(payload["parts"]), 1)
+            texts = [
+                (output_dir / part["name"]).read_text(encoding="utf-8")
+                for part in payload["parts"]
+            ]
+            total_chars = sum(len(text) for text in texts)
+            total_bytes = sum(len(text.encode("utf-8")) for text in texts)
+            self.assertIn(f"(частей: {len(texts)})", stdout)
+            self.assertIn(
+                f"   Размер контекста: {total_chars} символов, {total_bytes} байт (UTF-8)\n",
+                stdout,
+            )
+            for part, text in zip(payload["parts"], texts):
+                self.assertIn(
+                    f"   {part['name']}: {len(text)} символов, "
+                    f"{len(text.encode('utf-8'))} байт (UTF-8)\n",
+                    stdout,
+                )
+
+    def test_diff_bundle_sizes_and_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"a.py": "old\n" * 10, "deleted.py": "delete\n"}
+            base_dir = self._create_project(Path(tmp), files, max_chars=160)
+            save_restore_info(
+                base_dir,
+                RestoreInfo(
+                    base="base456",
+                    files=frozenset(files),
+                    hashes={path: sha256_text(text) for path, text in files.items()},
+                ),
+            )
+            (base_dir / "a.py").write_text("new\n" * 10, encoding="utf-8")
+            (base_dir / "deleted.py").unlink()
+
+            result, stdout, stderr = self._run(base_dir)
+
+            self.assertEqual(result, 0, stderr)
+            output_dir = base_dir / CONFIG_DIR_NAME / "context"
+            payload = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
+            texts = [
+                (output_dir / part["name"]).read_text(encoding="utf-8")
+                for part in payload["parts"]
+            ]
+            self.assertEqual(payload["mode"], "diff")
+            self.assertIn("Файлов с содержимым: 1, удалённых файлов: 1", stdout)
+            self.assertIn(
+                f"   Размер контекста: {sum(len(text) for text in texts)} символов, "
+                f"{sum(len(text.encode('utf-8')) for text in texts)} байт (UTF-8)\n",
+                stdout,
+            )
+
+    def test_oversized_part_prints_one_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = self._create_project(
+                Path(tmp), {"big.py": "x" * 1000}, max_chars=100
+            )
+
+            result, stdout, stderr = self._run(base_dir)
+
+            self.assertEqual(result, 0, stderr)
+            part = base_dir / CONFIG_DIR_NAME / "context" / "part-001.md"
+            size = len(part.read_text(encoding="utf-8"))
+            self.assertEqual(stdout.count("[ВНИМАНИЕ] part-001.md:"), 1)
+            self.assertIn(f"[ВНИМАНИЕ] part-001.md: {size} символов, лимит 100", stdout)
+
+    def test_output_is_file_or_directory_by_split(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            single = self._create_project(root / "single", {"a.py": "a\n"}, split=False)
+            result, _, stderr = self._run(single, "--output", "single.md")
+            self.assertEqual(result, 0, stderr)
+            self.assertTrue((single / "single.md").is_file())
+
+            bundle = self._create_project(root / "bundle", {"a.py": "a\n"})
+            result, _, stderr = self._run(bundle, "--output", "bundle-output")
+            self.assertEqual(result, 0, stderr)
+            self.assertTrue((bundle / "bundle-output" / "manifest.json").is_file())
+
+    def test_existing_file_rejected_as_bundle_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = self._create_project(Path(tmp), {"a.py": "a\n"})
+            output = base_dir / "occupied"
+            output.write_text("keep", encoding="utf-8")
+
+            result, stdout, stderr = self._run(base_dir, "--output", "occupied")
+
+            self.assertEqual(result, 1)
+            self.assertEqual(output.read_text(encoding="utf-8"), "keep")
+            self.assertIn("укажите каталог", stderr)
+            self.assertNotIn("[OK]", stdout)
+
+    def test_bundle_output_project_root_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index, output in enumerate((".", "subdir/..", "absolute")):
+                with self.subTest(output=output):
+                    base_dir = self._create_project(root / str(index), {"a.py": "a = 1\n"})
+                    previous_result, _, previous_stderr = self._run(
+                        base_dir, "--output", "previous"
+                    )
+                    self.assertEqual(previous_result, 0, previous_stderr)
+                    before = {
+                        path.relative_to(base_dir): path.read_bytes()
+                        for path in base_dir.rglob("*")
+                        if path.is_file()
+                    }
+                    requested_output = str(base_dir) if output == "absolute" else output
+
+                    result, stdout, stderr = self._run(
+                        base_dir, "--output", requested_output
+                    )
+
+                    self.assertEqual(result, 1)
+                    self.assertIn("не должен совпадать с корнем проекта", stderr)
+                    self.assertNotIn("[OK]", stdout)
+                    self.assertFalse((base_dir / "manifest.json").exists())
+                    self.assertFalse((base_dir / "part-001.md").exists())
+                    after = {
+                        path.relative_to(base_dir): path.read_bytes()
+                        for path in base_dir.rglob("*")
+                        if path.is_file()
+                    }
+                    self.assertEqual(after, before)
+
+    def test_output_directory_excluded_from_next_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = self._create_project(Path(tmp), {"a.py": "a\n"})
+
+            first_result, _, _ = self._run(base_dir, "--output", "exported")
+            first = json.loads(
+                (base_dir / "exported" / "manifest.json").read_text(encoding="utf-8")
+            )
+            second_result, _, _ = self._run(base_dir, "--output", "exported")
+            second = json.loads(
+                (base_dir / "exported" / "manifest.json").read_text(encoding="utf-8")
+            )
+
+            self.assertEqual(first_result, 0)
+            self.assertEqual(second_result, 0)
+            files = [path for part in second["parts"] for path in part["files"]]
+            self.assertFalse(any(path.startswith("exported/") for path in files))
+            self.assertEqual(second["id"], first["id"])
+
+    def test_stale_parts_cleanup_and_invalid_previous_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = self._create_project(
+                Path(tmp),
+                {"a.py": "a\n" * 20, "b.py": "b\n" * 20, "c.py": "c\n" * 20},
+                max_chars=120,
+            )
+            output_dir = base_dir / CONFIG_DIR_NAME / "context"
+            result, _, stderr = self._run(base_dir)
+            self.assertEqual(result, 0, stderr)
+            manifest = output_dir / "manifest.json"
+            valid_manifest = manifest.read_bytes()
+            payload = json.loads(valid_manifest)
+            old_names = [part["name"] for part in payload["parts"]]
+            self.assertGreater(len(old_names), 1)
+            foreign = output_dir / "part-999.md"
+            foreign.write_text("foreign", encoding="utf-8")
+            keep = output_dir / "keep.txt"
+            keep.write_text("keep", encoding="utf-8")
+            config_path = base_dir / CONFIG_DIR_NAME / "config.toml"
+            config_path.write_text(
+                config_path.read_text(encoding="utf-8").replace("max_chars = 120", "max_chars = 100000"),
+                encoding="utf-8",
+            )
+
+            manifest.write_text("{broken", encoding="utf-8")
+            before = {name: (output_dir / name).read_bytes() for name in old_names}
+            result, stdout, _ = self._run(base_dir)
+            self.assertEqual(result, 1)
+            self.assertNotIn("[OK]", stdout)
+            self.assertEqual(
+                {name: (output_dir / name).read_bytes() for name in old_names}, before
+            )
+
+            manifest.write_bytes(valid_manifest)
+            result, _, stderr = self._run(base_dir)
+            self.assertEqual(result, 0, stderr)
+            self.assertTrue((output_dir / "part-001.md").is_file())
+            for name in old_names[1:]:
+                self.assertFalse((output_dir / name).exists())
+            self.assertEqual(foreign.read_text(encoding="utf-8"), "foreign")
+            self.assertEqual(keep.read_text(encoding="utf-8"), "keep")
+
+    def test_empty_full_split_rejected_before_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = self._create_project(Path(tmp), {})
+
+            result, stdout, stderr = self._run(base_dir)
+
+            self.assertEqual(result, 1)
+            self.assertIn("пустой полный snapshot", stderr)
+            self.assertNotIn("[OK]", stdout)
+            self.assertFalse((base_dir / CONFIG_DIR_NAME / "context").exists())
+
+    def test_single_part_split_still_creates_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = self._create_project(Path(tmp), {"a.py": "a\n"}, max_chars=100000)
+
+            result, _, stderr = self._run(base_dir)
+
+            self.assertEqual(result, 0, stderr)
+            output_dir = base_dir / CONFIG_DIR_NAME / "context"
+            payload = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(payload["parts"], [{"name": "part-001.md", "files": ["a.py"]}])
+
+    def test_single_and_bundle_full_ids_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {"a.py": "a = 1\n", "b.py": "b = 2\n"}
+            single = self._create_project(root / "single", files, split=False)
+            bundle = self._create_project(root / "bundle", files, split=True)
+
+            single_result, _, _ = self._run(single)
+            bundle_result, _, _ = self._run(bundle)
+
+            self.assertEqual(single_result, 0)
+            self.assertEqual(bundle_result, 0)
+            parsed = parse_context(
+                (single / CONFIG_DIR_NAME / "context.md").read_text(encoding="utf-8")
+            )
+            payload = json.loads(
+                (bundle / CONFIG_DIR_NAME / "context" / "manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(payload["id"], parsed.context_id)
 
 
 if __name__ == "__main__":

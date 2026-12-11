@@ -13,8 +13,9 @@
    читается один раз как конфиг проекта.
 
 Все списки объединяются. Строка с префиксом ``!`` снимает правило,
-пришедшее из любого источника. Флаги (``[mask].persons``) не объединяются:
-действует значение проекта, иначе глобального конфига, иначе встроенное.
+пришедшее из любого источника. Флаги и скаляры (``[mask].persons``,
+``[context]``) не объединяются: действует значение проекта, иначе глобального
+конфига, иначе встроенное.
 
 Помимо ``config.toml`` в папке проекта лежат промпт ``prompt.md``,
 карта маскирования ``mask_map.json`` и результат генерации.
@@ -56,13 +57,17 @@ REMOVE_PREFIX = "!"
 _SCHEMA: dict[str, tuple[str, ...]] = {
     "include": ("extensions", "names"),
     "ignore": ("rules",),
+    "context": ("split", "max_chars"),
     "mask": (
         "enabled", "terms", "hosts", "persons", "persons_ignore", "urls_ignore", "secrets_ignore"
     ),
 }
 
-#: Ключи-флаги (true/false); остальные ключи — списки строк.
-_BOOL_KEYS: frozenset[tuple[str, str]] = frozenset({("mask", "enabled"), ("mask", "persons")})
+#: Ключи-флаги (true/false); остальные ключи — списки строк или целые числа.
+_BOOL_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {("mask", "enabled"), ("mask", "persons"), ("context", "split")}
+)
+_POSITIVE_INT_KEYS: frozenset[tuple[str, str]] = frozenset({("context", "max_chars")})
 
 
 class ConfigError(Exception):
@@ -85,6 +90,8 @@ class Settings:
         mask_persons_ignore: фразы, которые не считаются ФИО.
         mask_urls_ignore: точные URL и шаблоны хостов, которые не маскируются.
         mask_secrets_ignore: значения, которые не считаются секретами.
+        context_split: формировать ли комплект из частей вместо одного файла.
+        context_max_chars: ориентировочный лимит символов одной части.
     """
 
     include_extensions: frozenset[str]
@@ -97,6 +104,8 @@ class Settings:
     mask_urls_ignore: tuple[str, ...] = ()
     mask_secrets_ignore: tuple[str, ...] = ()
     mask_hosts: tuple[str, ...] = ()
+    context_split: bool = False
+    context_max_chars: int = 100000
 
 
 # region Пути
@@ -314,7 +323,8 @@ def _parse_toml(text: str, source: str) -> dict[str, dict[str, Any]]:
 
     Raises:
         ConfigError: при синтаксической ошибке, неизвестном разделе или ключе,
-            либо если значение не является списком строк (для флагов — true/false).
+            либо если значение не является списком строк, boolean-флагом или
+            положительным целым, в зависимости от ключа.
     """
     try:
         raw: dict[str, Any] = tomllib.loads(text)
@@ -339,6 +349,11 @@ def _parse_toml(text: str, source: str) -> dict[str, dict[str, Any]]:
             if (section, key) in _BOOL_KEYS:
                 if not isinstance(value, bool):
                     raise ConfigError(f"{source}: {section}.{key} должен быть true или false.")
+                result[section][key] = value
+                continue
+            if (section, key) in _POSITIVE_INT_KEYS:
+                if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                    raise ConfigError(f"{source}: {section}.{key} должен быть положительным целым.")
                 result[section][key] = value
                 continue
             if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
@@ -447,6 +462,14 @@ def load_settings(base_dir: Path, use_global: bool = True, restored: bool = Fals
             return default
         return bool(builtin[section][key])
 
+    def positive_int(section: str, key: str) -> int:
+        """Положительное целое: проект, глобальный конфиг, встроенное значение."""
+        for layer in (project, global_, builtin):
+            value = layer.get(section, {}).get(key)
+            if value is not None:
+                return int(value)
+        raise ConfigError(f"отсутствует обязательная настройка {section}.{key}.")
+
     def extensions() -> list[str]:
         """Объединяет расширения, нормализуя их до слияния (``!INI`` снимает ``.ini``)."""
         def normalize(items: list[str]) -> list[str]:
@@ -472,6 +495,8 @@ def load_settings(base_dir: Path, use_global: bool = True, restored: bool = Fals
         mask_persons_ignore=tuple(values("mask", "persons_ignore")),
         mask_urls_ignore=tuple(values("mask", "urls_ignore")),
         mask_secrets_ignore=tuple(values("mask", "secrets_ignore")),
+        context_split=flag("context", "split"),
+        context_max_chars=positive_int("context", "max_chars"),
     )
 
 

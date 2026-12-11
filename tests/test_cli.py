@@ -374,6 +374,7 @@ class CliDiffTest(unittest.TestCase):
         self.assertIn("без явного --prompt", md_help)
         self.assertIn("КАТАЛОГ", md_help)
         self.assertIn("[context].split = true", md_help)
+        self.assertIn("tree.txt", md_help)
         self.assertIn("не должен совпадать с корнем --base", md_help)
         self.assertNotIn("--full", help_text + md_help)
 
@@ -466,11 +467,21 @@ class CliContextPartsTest(unittest.TestCase):
                 (output_dir / part["name"]).read_text(encoding="utf-8")
                 for part in payload["parts"]
             ]
-            total_chars = sum(len(text) for text in texts)
-            total_bytes = sum(len(text.encode("utf-8")) for text in texts)
+            tree_text = (output_dir / "tree.txt").read_text(encoding="utf-8")
+            total_chars = len(tree_text) + sum(len(text) for text in texts)
+            total_bytes = len(tree_text.encode("utf-8")) + sum(
+                len(text.encode("utf-8")) for text in texts
+            )
+            self.assertEqual(payload["format_version"], 2)
+            self.assertEqual(payload["tree"], "tree.txt")
             self.assertIn(f"  Частей: {len(texts)}\n", stdout)
             self.assertIn(
                 f"  Размер контекста: {total_chars} символов, {total_bytes} байт (UTF-8)\n",
+                stdout,
+            )
+            self.assertIn(
+                f"  Дерево: {len(tree_text)} символов, "
+                f"{len(tree_text.encode('utf-8'))} байт (UTF-8)\n",
                 stdout,
             )
             for part, text in zip(payload["parts"], texts):
@@ -505,10 +516,14 @@ class CliContextPartsTest(unittest.TestCase):
                 for part in payload["parts"]
             ]
             self.assertEqual(payload["mode"], "diff")
+            tree_text = (output_dir / "tree.txt").read_text(encoding="utf-8")
+            total_chars = len(tree_text) + sum(len(text) for text in texts)
+            total_bytes = len(tree_text.encode("utf-8")) + sum(
+                len(text.encode("utf-8")) for text in texts
+            )
             self.assertIn("Файлов с содержимым: 1\n  Удалённых файлов: 1", stdout)
             self.assertIn(
-                f"  Размер контекста: {sum(len(text) for text in texts)} символов, "
-                f"{sum(len(text.encode('utf-8')) for text in texts)} байт (UTF-8)\n",
+                f"  Размер контекста: {total_chars} символов, {total_bytes} байт (UTF-8)\n",
                 stdout,
             )
 

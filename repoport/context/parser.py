@@ -147,6 +147,11 @@ def _parse_tree(lines: list[str]) -> frozenset[str]:
     return frozenset(files)
 
 
+def parse_tree_text(text: str) -> frozenset[str]:
+    """Разбирает строки дерева из отдельного текстового ресурса комплекта."""
+    return _parse_tree([_strip_cr(line) for line in text.split("\n")])
+
+
 def _parse_meta_line(line: str) -> dict[str, str] | None:
     """
     Разбирает служебную строку ``<!-- repoport: ключ=значение … -->``.
@@ -164,29 +169,58 @@ def _parse_meta_line(line: str) -> dict[str, str] | None:
     return dict(pair.split("=", 1) for pair in body.split() if "=" in pair)
 
 
-def parse_context(text: str) -> ParsedContext:
-    """
-    Разбирает markdown-контекст.
+def _find_external_files_header(lines: list[str], root_name: str) -> int:
+    """Находит начало файловых секций части, не входя в их содержимое."""
+    file_header = f"{FILE_HEADER_PREFIX}{root_name}/"
+    for candidate, line in enumerate(lines):
+        if _strip_cr(line) not in FILES_HEADERS:
+            continue
+        next_index = candidate + 1
+        while next_index < len(lines) and not _strip_cr(lines[next_index]):
+            next_index += 1
+        if next_index == len(lines) or _strip_cr(lines[next_index]).startswith(file_header):
+            return candidate
+    raise ContextFormatError(f"ожидался заголовок «{FILES_HEADER}».")
 
-    Поиск начинается с заголовка дерева, поэтому промпт в начале файла
-    на разбор не влияет.
+
+def parse_context(
+    text: str,
+    *,
+    root_name: str | None = None,
+    embedded_tree: bool = True,
+) -> ParsedContext:
+    """
+    Разбирает markdown-контекст или часть с внешним деревом.
+
+    Поиск начинается с заголовка дерева, поэтому промпт в начале одиночного
+    контекста на разбор не влияет. Для части формата 2 дерево запрещено, а имя
+    корня передаётся из проверенного manifest.
 
     Args:
         text: содержимое файла контекста.
+        root_name: внешнее имя проекта для части без дерева.
+        embedded_tree: требовать и разбирать встроенное дерево; ``False``
+            запрещает его и включает разбор части формата 2.
 
     Returns:
-        ParsedContext: имя проекта, файлы и пути из дерева.
+        ParsedContext: имя проекта, файлы и пути из встроенного дерева.
 
     Raises:
         ContextFormatError: если структура файла не совпадает с форматом.
     """
     lines = text.split("\n")
     count = len(lines)
+    external_files_index = -1
+    if not embedded_tree:
+        if not root_name:
+            raise ContextFormatError("для части без дерева требуется внешний root_name.")
+        external_files_index = _find_external_files_header(lines, root_name)
 
     # 1. Заголовок дерева: "## Project tree X:", пустая строка, "```text".
     index = 0
-    root_name = ""
-    while index < count:
+    found_root_name = ""
+    search_limit = external_files_index if not embedded_tree else count
+    while index < search_limit:
         line = _strip_cr(lines[index])
         header_prefix = next(
             (prefix for prefix in TREE_HEADER_PREFIXES if line.startswith(prefix)),
@@ -198,19 +232,29 @@ def parse_context(text: str) -> ParsedContext:
             and index + 2 < count
             and _strip_cr(lines[index + 2]) == TREE_FENCE_OPEN
         ):
-            root_name = line[len(header_prefix):-1]
+            found_root_name = line[len(header_prefix):-1]
             break
         index += 1
-    if not root_name:
+    if found_root_name:
+        if not embedded_tree:
+            raise ContextFormatError("часть формата 2 не должна содержать дерево.")
+        if root_name is not None and root_name != found_root_name:
+            raise ContextFormatError("root_name не совпадает с заголовком дерева.")
+        root_name = found_root_name
+    elif embedded_tree:
         raise ContextFormatError("не найден заголовок «## Project tree …:» с деревом.")
+    elif not root_name:
+        raise ContextFormatError("для части без дерева требуется внешний root_name.")
 
     # Служебная строка — первая непустая строка файла. В контекстах,
     # созданных раньше, она стояла непосредственно перед деревом.
     meta: dict[str, str] = {}
     first_line = next((_strip_cr(line) for line in lines if _strip_cr(line)), "")
-    candidates = [first_line] + [
-        _strip_cr(line) for line in reversed(lines[:index]) if _strip_cr(line)
-    ][:1]
+    candidates = [first_line]
+    if found_root_name:
+        candidates += [
+            _strip_cr(line) for line in reversed(lines[:index]) if _strip_cr(line)
+        ][:1]
     for candidate in candidates:
         parsed_meta = _parse_meta_line(candidate)
         if parsed_meta is not None:
@@ -224,21 +268,38 @@ def parse_context(text: str) -> ParsedContext:
     if is_diff and (not meta.get("id") or not meta.get("base")):
         raise ContextFormatError("diff требует непустые id и base в служебной строке.")
 
-    # 2. Дерево до закрывающей ограды.
-    index += 3
-    tree_start = index
-    while index < count and _strip_cr(lines[index]) != TREE_FENCE_CLOSE:
+    # 2. Дерево до закрывающей ограды либо начало части без дерева.
+    if found_root_name:
+        index += 3
+        tree_start = index
+        while index < count and _strip_cr(lines[index]) != TREE_FENCE_CLOSE:
+            index += 1
+        if index >= count:
+            raise ContextFormatError("дерево проекта не закрыто оградой ```.")
+        tree_files = _parse_tree([_strip_cr(line) for line in lines[tree_start:index]])
         index += 1
-    if index >= count:
-        raise ContextFormatError("дерево проекта не закрыто оградой ```.")
-    tree_files = _parse_tree([_strip_cr(line) for line in lines[tree_start:index]])
-    index += 1
+    else:
+        tree_files = frozenset()
+        index = external_files_index
+        if is_diff:
+            deleted_indexes = [
+                candidate
+                for candidate in range(external_files_index)
+                if _strip_cr(lines[candidate]) == DELETED_HEADER
+            ]
+            if meta.get("part") == "1":
+                if not deleted_indexes:
+                    raise ContextFormatError(f"ожидался заголовок «{DELETED_HEADER}».")
+                index = deleted_indexes[-1]
+            elif deleted_indexes:
+                raise ContextFormatError("раздел удалений допустим только в первой diff-части.")
 
     # 3. Явные удаления diff и заголовок раздела с файлами.
     while index < count and not _strip_cr(lines[index]):
         index += 1
     deleted_files: set[str] = set()
-    if is_diff:
+    has_deleted_section = is_diff and (embedded_tree or meta.get("part") == "1")
+    if has_deleted_section:
         if index >= count or _strip_cr(lines[index]) != DELETED_HEADER:
             raise ContextFormatError(f"строка {index + 1}: ожидался заголовок «{DELETED_HEADER}».")
         index += 1
@@ -262,7 +323,7 @@ def parse_context(text: str) -> ParsedContext:
         index += 1
         while index < count and not _strip_cr(lines[index]):
             index += 1
-    elif index < count and _strip_cr(lines[index]) == DELETED_HEADER:
+    elif not is_diff and index < count and _strip_cr(lines[index]) == DELETED_HEADER:
         raise ContextFormatError("раздел удалённых файлов допустим только в diff.")
 
     if index >= count or _strip_cr(lines[index]) not in FILES_HEADERS:
@@ -322,7 +383,7 @@ def parse_context(text: str) -> ParsedContext:
             raise ContextFormatError(
                 f"файл одновременно изменён и удалён: {sorted(overlap)[0]}."
             )
-        if tree_files != file_paths:
+        if embedded_tree and tree_files != file_paths:
             raise ContextFormatError("дерево diff не совпадает с файловыми секциями.")
 
     return ParsedContext(

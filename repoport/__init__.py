@@ -30,4 +30,4 @@ PACKAGE_NAME = __name__
 #: Каталог локальных настроек и состояния проекта.
 CONFIG_DIR_NAME = f".{PROJECT_NAME}"
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"

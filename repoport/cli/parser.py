@@ -37,7 +37,7 @@ HELP_EPILOG = f"""\
     {PROJECT_NAME}
         2-й запуск: записывает {CONFIG_DIR_NAME}/context.md (дата и время — в первой строке)
     {PROJECT_NAME} md --base ~/Projects/my-app --output ~/Desktop/context.md
-        При context.split = true --output задаёт каталог с manifest.json и частями.
+        При context.split = true --output задаёт каталог с manifest.json, tree.txt и частями.
     {PROJECT_NAME} --prompt rpa
         Использовать встроенный промпт для паспорта RPA-бота.
 
@@ -253,7 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             f"Выходной файл. По умолчанию: {CONFIG_DIR_NAME}/{DEFAULT_OUTPUT_FILE_NAME}\n"
             "При [context].split = true задаёт каталог комплекта, по умолчанию:\n"
-            f"{CONFIG_DIR_NAME}/context/ с manifest.json и part-NNN.md.\n"
+            f"{CONFIG_DIR_NAME}/context/ с manifest.json, tree.txt и part-NNN.md.\n"
             "Каталог комплекта не должен совпадать с корнем --base.\n"
             "Одиночный файл перезаписывается при каждой генерации."
         ),

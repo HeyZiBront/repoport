@@ -15,6 +15,7 @@ from repoport.cli.common import EXIT_ERROR, EXIT_OK, _resolve_base_dir
 from repoport.context.parser import ContextFormatError
 from repoport.context.parts import (
     MANIFEST_FILE_NAME,
+    TREE_FILE_NAME,
     ContextBundle,
     _read_manifest,
     manifest_payload,
@@ -260,13 +261,14 @@ def _print_masking_stats(
 
 
 def _write_context_bundle(output_dir: Path, bundle: ContextBundle) -> None:
-    """Записывает части и manifest, затем удаляет устаревшие перечисленные части."""
+    """Записывает дерево, части и manifest, затем удаляет устаревшие части."""
     manifest_path = output_dir / MANIFEST_FILE_NAME
     old_part_names: tuple[str, ...] = ()
     if manifest_path.exists():
         old_part_names = tuple(part.name for part in _read_manifest(manifest_path).parts)
 
     output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / TREE_FILE_NAME).write_bytes(bundle.tree_text.encode("utf-8"))
     for part in bundle.parts:
         (output_dir / part.filename).write_bytes(part.text.encode("utf-8"))
 
@@ -284,10 +286,16 @@ def _write_context_bundle(output_dir: Path, bundle: ContextBundle) -> None:
 
 
 def _print_bundle_sizes(bundle: ContextBundle) -> None:
-    """Печатает суммарный и почастевой размеры без учёта manifest."""
-    total_chars = sum(len(part.text) for part in bundle.parts)
-    total_bytes = sum(len(part.text.encode("utf-8")) for part in bundle.parts)
+    """Печатает размер дерева и частей без учёта manifest."""
+    total_chars = len(bundle.tree_text) + sum(len(part.text) for part in bundle.parts)
+    total_bytes = len(bundle.tree_text.encode("utf-8")) + sum(
+        len(part.text.encode("utf-8")) for part in bundle.parts
+    )
     print(f"  Размер контекста: {total_chars} символов, {total_bytes} байт (UTF-8)")
+    print(
+        f"  Дерево: {len(bundle.tree_text)} символов, "
+        f"{len(bundle.tree_text.encode('utf-8'))} байт (UTF-8)"
+    )
     print("  Размеры частей:")
     for part in bundle.parts:
         size_bytes = len(part.text.encode("utf-8"))

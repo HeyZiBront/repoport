@@ -650,13 +650,14 @@ def check_partitioned_sync_cycle(tmp: Path) -> None:
     full_payload = json.loads(full_manifest.read_text(encoding="utf-8"))
     full = load_context_source(full_manifest)
     full_id = full_payload["id"]
-    check(len(full_payload["parts"]) >= 3, "Комплект: полный А содержит минимум три части")
-    full_tree = full.tree_files
+    check(len(full_payload["parts"]) >= 2, "Комплект: полный А разбит на несколько частей")
+    check(full_payload["format_version"] == 2 and full_payload["tree"] == "tree.txt", "Комплект: manifest версии 2 ссылается на tree.txt")
+    check((full_manifest.parent / "tree.txt").is_file(), "Комплект: общее дерево записано один раз")
     for index, entry in enumerate(full_payload["parts"]):
         text = (full_manifest.parent / entry["name"]).read_text(encoding="utf-8")
-        parsed = parse_context(text)
+        parsed = parse_context(text, root_name=full_payload["root_name"], embedded_tree=False)
         check(entry["files"] == [file.rel_path for file in parsed.files], f"Комплект: manifest files части {index + 1}")
-        check(parsed.tree_files == full_tree, f"Комплект: полное дерево части {index + 1}")
+        check(not parsed.tree_files and "## Project tree" not in text, f"Комплект: дерево отсутствует в full-части {index + 1}")
         check(parsed.context_id == full_id and "parts=" not in text, f"Комплект: общий ID без parts=M в части {index + 1}")
         if index == 0:
             check("PARTITION PROMPT" in text, "Комплект: prompt находится в первой full-части")
@@ -692,13 +693,13 @@ def check_partitioned_sync_cycle(tmp: Path) -> None:
     check(len(diff_payload["parts"]) > 1, "Комплект: diff разбит на несколько частей")
     for index, entry in enumerate(diff_payload["parts"]):
         text = (diff_manifest.parent / entry["name"]).read_text(encoding="utf-8")
-        parsed = parse_context(text)
-        check(parsed.tree_files == frozenset(entry["files"]), f"Комплект: локальное diff-дерево части {index + 1}")
+        parsed = parse_context(text, root_name=diff_payload["root_name"], embedded_tree=False)
+        check(not parsed.tree_files and "## Project tree" not in text, f"Комплект: дерево отсутствует в diff-части {index + 1}")
         if index == 0:
             check(parsed.deleted_files == frozenset({"app/delete.py"}), "Комплект: удаления только в первой diff-части")
             check("DIFF PROMPT" in text, "Комплект: prompt находится в первой diff-части")
         else:
-            check(not parsed.deleted_files, f"Комплект: удаления пусты в diff-части {index + 1}")
+            check(not parsed.deleted_files and "## Deleted files:" not in text, f"Комплект: раздел удалений отсутствует в diff-части {index + 1}")
             check("DIFF PROMPT" not in text, f"Комплект: prompt отсутствует в diff-части {index + 1}")
 
     new_part = next(
@@ -960,9 +961,13 @@ def main_test() -> int:
     check(output.name == "context.md", f"контекст записан в {CONFIG_DIR_NAME}/context.md")
     text_first = output.read_text(encoding="utf-8")
     check(
-        re.match(rf"<!-- {PROJECT_NAME}: date=\d{{2}}\.\d{{2}}\.\d{{4}} time=\d{{2}}:\d{{2}} id=\w+ -->\n", text_first)
+        re.match(
+            rf"<!-- {PROJECT_NAME}: date=\d{{2}}\.\d{{2}}\.\d{{4}} "
+            rf"time=\d{{2}}:\d{{2}} version=\S+ id=\w+ -->\n",
+            text_first,
+        )
         is not None,
-        "первая строка — дата, время и идентификатор выгрузки",
+        "первая строка — дата, время, версия и идентификатор выгрузки",
     )
 
     print("\n[1a] Белый список и исключения")

@@ -12,21 +12,26 @@ from repoport.context.parser import (
     RestoredFile,
     load_context,
     parse_context,
+    parse_tree_text,
 )
 from repoport.context.render import (
+    META_PREFIX,
     TREE_FENCE_CLOSE,
     TREE_FENCE_OPEN,
     TREE_HEADER_PREFIX,
     render_diff_markdown,
     render_file_section,
     render_markdown,
+    render_tree,
 )
 from repoport.project.collector import CollectedFile, ProjectSnapshot, select_snapshot_files
 
 MANIFEST_FILE_NAME = "manifest.json"
-_MANIFEST_KEYS = frozenset(
+TREE_FILE_NAME = "tree.txt"
+_MANIFEST_KEYS_V1 = frozenset(
     {"format_version", "id", "root_name", "base", "mode", "max_chars", "deleted", "parts"}
 )
+_MANIFEST_KEYS_V2 = _MANIFEST_KEYS_V1 | {"tree"}
 _PART_KEYS = frozenset({"name", "files"})
 
 
@@ -50,6 +55,7 @@ class ContextBundle:
     mode: str
     max_chars: int
     deleted_files: frozenset[str]
+    tree_text: str
     parts: tuple[ContextPart, ...]
 
 
@@ -65,12 +71,14 @@ class _ManifestPart:
 class _Manifest:
     """Проверенные данные manifest без содержимого частей."""
 
+    format_version: int
     root_name: str
     context_id: str
     base_id: str
     mode: str
     max_chars: int
     deleted: tuple[str, ...]
+    tree_file: str
     parts: tuple[_ManifestPart, ...]
 
 
@@ -114,6 +122,8 @@ def _render_part(
             deleted_files if number == 1 else frozenset(),
             prompt_header=current_prompt,
             meta=current_meta,
+            include_tree=False,
+            include_deleted=number == 1,
         )
     else:
         empty_snapshot = ProjectSnapshot(
@@ -125,6 +135,7 @@ def _render_part(
             empty_snapshot,
             prompt_header=current_prompt,
             meta=current_meta,
+            include_tree=False,
         )
     return base + "\n".join(sections[file.rel_path] for file in files)
 
@@ -204,6 +215,8 @@ def render_context_parts(
         )
         for number, files in enumerate(groups, start=1)
     )
+    tree_lines = render_tree(snapshot.tree)
+    tree_text = "\n".join(tree_lines) + "\n" if tree_lines else ""
     return ContextBundle(
         root_name=snapshot.root_name,
         context_id=meta.get("id", ""),
@@ -211,20 +224,22 @@ def render_context_parts(
         mode=mode,
         max_chars=max_chars,
         deleted_files=deleted_files,
+        tree_text=tree_text,
         parts=parts,
     )
 
 
 def manifest_payload(bundle: ContextBundle) -> dict[str, object]:
-    """Возвращает JSON-совместимый manifest версии 1."""
+    """Возвращает JSON-совместимый manifest версии 2."""
     return {
-        "format_version": 1,
+        "format_version": 2,
         "id": bundle.context_id,
         "root_name": bundle.root_name,
         "base": bundle.base_id,
         "mode": bundle.mode,
         "max_chars": bundle.max_chars,
         "deleted": sorted(bundle.deleted_files),
+        "tree": TREE_FILE_NAME,
         "parts": [
             {"name": part.filename, "files": list(part.files)}
             for part in bundle.parts
@@ -266,14 +281,20 @@ def _validate_manifest(raw: object, path: Path) -> _Manifest:
     """Проверяет закрытую схему manifest и межзаписные инварианты."""
     if not isinstance(raw, dict):
         raise _error(path, "manifest должен содержать JSON-объект.")
-    if set(raw) != _MANIFEST_KEYS:
-        missing = sorted(_MANIFEST_KEYS - set(raw))
-        unknown = sorted(set(raw) - _MANIFEST_KEYS)
+    version = raw.get("format_version")
+    if isinstance(version, bool) or not isinstance(version, int) or version not in (1, 2):
+        raise _error(path, "format_version должен быть числом 1 или 2.")
+    expected_keys = _MANIFEST_KEYS_V1 if version == 1 else _MANIFEST_KEYS_V2
+    if set(raw) != expected_keys:
+        missing = sorted(expected_keys - set(raw))
+        unknown = sorted(set(raw) - expected_keys)
         raise _error(path, f"неверный состав ключей; отсутствуют: {missing}, лишние: {unknown}.")
 
-    version = raw["format_version"]
-    if isinstance(version, bool) or not isinstance(version, int) or version != 1:
-        raise _error(path, "format_version должен быть числом 1.")
+    tree_file = ""
+    if version == 2:
+        tree_file = raw["tree"]
+        if tree_file != TREE_FILE_NAME:
+            raise _error(path, f"tree должен быть равен {TREE_FILE_NAME}.")
     context_id = raw["id"]
     root_name = raw["root_name"]
     if not isinstance(context_id, str) or not context_id:
@@ -326,12 +347,14 @@ def _validate_manifest(raw: object, path: Path) -> _Manifest:
         raise _error(path, f"файл одновременно изменён и удалён: {sorted(overlap)[0]}.")
 
     return _Manifest(
+        format_version=version,
         root_name=root_name,
         context_id=context_id,
         base_id=base_id,
         mode=mode,
         max_chars=max_chars,
         deleted=deleted,
+        tree_file=tree_file,
         parts=tuple(parts),
     )
 
@@ -349,7 +372,12 @@ def _read_manifest(path: Path) -> _Manifest:
     return _validate_manifest(raw, path)
 
 
-def _read_part(path: Path) -> tuple[str, ParsedContext]:
+def _read_part(
+    path: Path,
+    *,
+    root_name: str | None = None,
+    embedded_tree: bool = True,
+) -> tuple[str, ParsedContext]:
     """Читает часть строго как UTF-8 и разбирает существующим parser."""
     if not path.is_file():
         raise _error(path, "перечисленная часть отсутствует или не является файлом.")
@@ -358,9 +386,25 @@ def _read_part(path: Path) -> tuple[str, ParsedContext]:
     except (OSError, UnicodeDecodeError) as error:
         raise _error(path, f"часть не читается как UTF-8: {error}") from error
     try:
-        return text, parse_context(text)
+        return text, parse_context(
+            text,
+            root_name=root_name,
+            embedded_tree=embedded_tree,
+        )
     except ContextFormatError as error:
         raise _error(path, str(error)) from error
+
+
+def _read_tree(path: Path, manifest: _Manifest) -> tuple[str, frozenset[str]]:
+    """Читает общее дерево комплекта формата 2 строго как UTF-8."""
+    tree_path = path.parent / manifest.tree_file
+    if not tree_path.is_file():
+        raise _error(tree_path, "общее дерево отсутствует или не является файлом.")
+    try:
+        text = tree_path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise _error(tree_path, f"дерево не читается как UTF-8: {error}") from error
+    return text, parse_tree_text(text)
 
 
 def _ordered_deleted(text: str) -> tuple[str, ...]:
@@ -393,16 +437,36 @@ def _ordered_deleted(text: str) -> tuple[str, ...]:
 
 def _merge_bundle(path: Path, manifest: _Manifest) -> ParsedContext:
     """Проверяет все части и объединяет их в единый ParsedContext."""
-    loaded = [_read_part(path.parent / part.name) for part in manifest.parts]
+    is_v2 = manifest.format_version == 2
+    common_tree = frozenset()
+    if is_v2:
+        _, common_tree = _read_tree(path, manifest)
+    loaded = [
+        _read_part(
+            path.parent / part.name,
+            root_name=manifest.root_name if is_v2 else None,
+            embedded_tree=not is_v2,
+        )
+        for part in manifest.parts
+    ]
     parsed_parts = [parsed for _, parsed in loaded]
     first = parsed_parts[0]
-    common_tree = first.tree_files
+    if not is_v2:
+        common_tree = first.tree_files
+    if is_v2 and not first.meta.get("version"):
+        raise _error(path.parent / manifest.parts[0].name, "в meta отсутствует version.")
     seen_files: set[str] = set()
     merged_files: list[RestoredFile] = []
 
     for number, ((text, parsed), entry) in enumerate(zip(loaded, manifest.parts), start=1):
         part_path = path.parent / entry.name
-        for key in ("date", "time", "id", "base"):
+        common_keys = ("date", "time", "id", "base", "version") if is_v2 else (
+            "date",
+            "time",
+            "id",
+            "base",
+        )
+        for key in common_keys:
             if parsed.meta.get(key, "") != first.meta.get(key, ""):
                 raise _error(part_path, f"поле {key} отличается от первой части.")
         if parsed.root_name != first.root_name:
@@ -438,7 +502,13 @@ def _merge_bundle(path: Path, manifest: _Manifest) -> ParsedContext:
         seen_files.update(section_paths)
         merged_files.extend(parsed.files)
 
-        if manifest.mode == "full":
+        if is_v2:
+            if manifest.mode == "diff" and number == 1:
+                if tuple(sorted(parsed.deleted_files)) != manifest.deleted:
+                    raise _error(part_path, "deleted первой части не совпадает с manifest.")
+            elif parsed.deleted_files:
+                raise _error(part_path, "удаления допустимы только в первой diff-части.")
+        elif manifest.mode == "full":
             if parsed.tree_files != common_tree:
                 raise _error(part_path, "полное дерево отличается от первой части.")
         elif number == 1:
@@ -447,7 +517,12 @@ def _merge_bundle(path: Path, manifest: _Manifest) -> ParsedContext:
         elif parsed.deleted_files:
             raise _error(part_path, "удаления допустимы только в первой diff-части.")
 
-    if manifest.mode == "full":
+    if is_v2:
+        if seen_files != common_tree:
+            raise _error(path, "общее дерево не совпадает с объединением files.")
+        tree_files = common_tree
+        deleted_files = frozenset(manifest.deleted)
+    elif manifest.mode == "full":
         if seen_files != common_tree:
             raise _error(path, "объединение files не совпадает с полным деревом.")
         tree_files = common_tree
@@ -461,8 +536,10 @@ def _merge_bundle(path: Path, manifest: _Manifest) -> ParsedContext:
     meta = {
         "date": first.meta.get("date", ""),
         "time": first.meta.get("time", ""),
-        "id": manifest.context_id,
     }
+    if first.meta.get("version"):
+        meta["version"] = first.meta["version"]
+    meta["id"] = manifest.context_id
     if manifest.base_id:
         meta["base"] = manifest.base_id
     if manifest.mode == "diff":
@@ -494,6 +571,13 @@ def load_context_source(path: Path) -> ParsedContext:
     try:
         parsed = load_context(path)
     except ContextFormatError as error:
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            text = ""
+        first_line = next((line for line in text.split("\n") if line.strip()), "")
+        if first_line.startswith(META_PREFIX) and " split=true" in first_line:
+            raise _error(path, "это часть комплекта; укажите manifest.json.") from error
         raise _error(path, str(error)) from error
     except OSError as error:
         raise _error(path, f"файл не читается: {error}") from error

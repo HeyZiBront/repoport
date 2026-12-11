@@ -1,6 +1,6 @@
 [project]
 name = "repoport"
-version = "2.0.0"
+version = "2.0.1"
 description = "Генератор контекста проекта для AI"
 authors = [{ name = "Oleg Chekirov", email = "gelhard77@gmail.com" }]
 readme = "README.md"

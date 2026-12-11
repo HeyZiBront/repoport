@@ -13,7 +13,7 @@
 Для восстановленного проекта ``render_diff_markdown`` добавляет между деревом
 и содержимым раздел явных удалений; дерево и файловые секции содержат только
 операции diff. Модуль ``context.parts`` использует эти же чистые renderer и
-``render_file_section`` для самостоятельно разбираемых частей комплекта.
+``render_file_section`` для частей комплекта с внешним общим деревом.
 
 Пути в заголовках относительные и записываются через ``/`` независимо от
 операционной системы. Абсолютный путь до проекта не выводится: он ничего не
@@ -40,7 +40,7 @@
 
 from __future__ import annotations
 
-from repoport import PROJECT_NAME
+from repoport import PROJECT_NAME, __version__
 from repoport.project.collector import CollectedFile, ProjectSnapshot, TreeNode
 
 TREE_HEADER_PREFIX = "## Project tree "
@@ -169,13 +169,22 @@ def render_file_section(root_name: str, file: CollectedFile) -> str:
     return f"{FILE_HEADER_PREFIX}{root_name}/{file.rel_path}\n\n{fence}{info}\n{body}{fence}\n"
 
 
+def _meta_with_library_version(meta: dict[str, str]) -> dict[str, str]:
+    """Добавляет версию библиотеки и упорядочивает поля мета-строки."""
+    ordered_keys = ("date", "time", "version", "id", "base", "mode", "split", "part")
+    values = {**meta, "version": __version__}
+    result = {key: values[key] for key in ordered_keys if values.get(key)}
+    result.update((key, value) for key, value in values.items() if key not in result)
+    return result
+
+
 def render_meta(meta: dict[str, str]) -> str:
     """
     Формирует служебную строку контекста.
 
     Args:
-        meta: пары ключ — значение (``date``, ``time``, ``id``, ``base``).
-            Значения не должны содержать пробелов.
+        meta: пары ключ — значение (``date``, ``time``, ``version``, ``id``,
+            ``base``). Значения не должны содержать пробелов.
 
     Returns:
         str: строка вида
@@ -189,6 +198,7 @@ def render_markdown(
     snapshot: ProjectSnapshot,
     prompt_header: str = "",
     meta: dict[str, str] | None = None,
+    include_tree: bool = True,
 ) -> str:
     """
     Собирает итоговый markdown-контекст проекта.
@@ -197,22 +207,26 @@ def render_markdown(
         snapshot: снимок проекта (уже замаскированный, если это требуется).
         prompt_header: текст промпта, добавляемый после служебной строки.
         meta: служебные данные выгрузки (``date``, ``time``, ``id``, ``base``);
-            записываются первой строкой файла.
+            записываются первой строкой файла с версией библиотеки.
+        include_tree: включать ли дерево; части формата 2 используют внешнее.
 
     Returns:
         str: полный текст контекста.
     """
-    meta_header = f"{render_meta(meta)}\n\n" if meta else ""
-    lines: list[str] = [
-        f"{TREE_HEADER_PREFIX}{snapshot.root_name}:",
-        "",
-        TREE_FENCE_OPEN,
-        *render_tree(snapshot.tree),
-        TREE_FENCE_CLOSE,
-        "",
-        FILES_HEADER,
-        "",
-    ]
+    meta_header = f"{render_meta(_meta_with_library_version(meta))}\n\n" if meta else ""
+    lines: list[str] = []
+    if include_tree:
+        lines.extend(
+            [
+                f"{TREE_HEADER_PREFIX}{snapshot.root_name}:",
+                "",
+                TREE_FENCE_OPEN,
+                *render_tree(snapshot.tree),
+                TREE_FENCE_CLOSE,
+                "",
+            ]
+        )
+    lines.extend([FILES_HEADER, ""])
     sections = [render_file_section(snapshot.root_name, file) for file in snapshot.files]
 
     return meta_header + prompt_header + "\n".join(lines) + "\n" + "\n".join(sections)
@@ -223,25 +237,35 @@ def render_diff_markdown(
     deleted_files: frozenset[str],
     prompt_header: str = "",
     meta: dict[str, str] | None = None,
+    include_tree: bool = True,
+    include_deleted: bool = True,
 ) -> str:
-    """Формирует одиночный накопительный diff."""
-    meta_header = f"{render_meta(meta)}\n\n" if meta else ""
-    lines: list[str] = [
-        f"{TREE_HEADER_PREFIX}{snapshot.root_name}:",
-        "",
-        TREE_FENCE_OPEN,
-        *render_tree(snapshot.tree),
-        TREE_FENCE_CLOSE,
-        "",
-        DELETED_HEADER,
-        "",
-        TREE_FENCE_OPEN,
-        *sorted(deleted_files),
-        TREE_FENCE_CLOSE,
-        "",
-        FILES_HEADER,
-        "",
-    ]
+    """Формирует одиночный накопительный diff или часть без дерева."""
+    meta_header = f"{render_meta(_meta_with_library_version(meta))}\n\n" if meta else ""
+    lines: list[str] = []
+    if include_tree:
+        lines.extend(
+            [
+                f"{TREE_HEADER_PREFIX}{snapshot.root_name}:",
+                "",
+                TREE_FENCE_OPEN,
+                *render_tree(snapshot.tree),
+                TREE_FENCE_CLOSE,
+                "",
+            ]
+        )
+    if include_deleted:
+        lines.extend(
+            [
+                DELETED_HEADER,
+                "",
+                TREE_FENCE_OPEN,
+                *sorted(deleted_files),
+                TREE_FENCE_CLOSE,
+                "",
+            ]
+        )
+    lines.extend([FILES_HEADER, ""])
     sections = [render_file_section(snapshot.root_name, file) for file in snapshot.files]
 
     return meta_header + prompt_header + "\n".join(lines) + "\n" + "\n".join(sections)

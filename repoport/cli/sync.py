@@ -27,19 +27,23 @@ from repoport.transfer.state import (
 from repoport.transfer.sync import sync_project
 
 
-def _print_paths(marker: str, paths: list[str], limit: int = 20) -> None:
+def _print_paths(title: str, marker: str, paths: list[str], limit: int = 20) -> None:
     """
-    Печатает список путей с маркером, не больше limit строк.
+    Печатает число путей и список с маркером, не больше limit строк.
 
     Args:
+        title: название группы изменений.
         marker: символ перед путём (``+``, ``~``, ``-``).
         paths: относительные пути.
         limit: сколько строк показать.
     """
+    if not paths:
+        return
+    print(f"  {title}: {len(paths)}")
     for rel_path in paths[:limit]:
-        print(f"   {marker} {rel_path}")
+        print(f"    {marker} {rel_path}")
     if len(paths) > limit:
-        print(f"   … и ещё {len(paths) - limit}")
+        print(f"    … и ещё {len(paths) - limit}")
 
 
 def command_sync(args: argparse.Namespace) -> int:
@@ -54,7 +58,7 @@ def command_sync(args: argparse.Namespace) -> int:
     """
     context_path = Path(args.sync).expanduser()
     if not context_path.is_file():
-        print(f"[ОШИБКА] Файл {context_path} не найден.", file=sys.stderr)
+        print(f"[ОШИБКА]: Файл не найден: {context_path}", file=sys.stderr)
         return EXIT_ERROR
 
     base_dir = _resolve_base_dir(args.dest or ".")
@@ -64,7 +68,10 @@ def command_sync(args: argparse.Namespace) -> int:
     try:
         parsed = load_context_source(context_path)
     except ContextFormatError as error:
-        print(f"[ОШИБКА] Файл {context_path} не разобран: {error}", file=sys.stderr)
+        print(
+            f"[ОШИБКА]: Не удалось разобрать контекст {context_path}: {error}",
+            file=sys.stderr,
+        )
         return EXIT_ERROR
 
     try:
@@ -74,13 +81,13 @@ def command_sync(args: argparse.Namespace) -> int:
         snapshot = load_snapshot(base_dir, parsed.base_id) if parsed.base_id else None
         remap = load_sync_remap(base_dir, parsed.base_id) if parsed.base_id else {}
     except (MaskMapFormatError, StateFormatError) as error:
-        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        print(f"[ОШИБКА]: {error}", file=sys.stderr)
         return EXIT_ERROR
 
     if parsed.context_id and parsed.context_id in synced and not args.force:
         print(
-            f"[ОШИБКА] Контекст {parsed.context_id} уже применён к этому проекту. "
-            "Чтобы применить повторно (например, после git checkout), добавьте --force.",
+            f"[ОШИБКА]: Контекст уже применён к этому проекту: {parsed.context_id}\n"
+            "  Для повторного применения добавьте --force",
             file=sys.stderr,
         )
         return EXIT_ERROR
@@ -93,20 +100,21 @@ def command_sync(args: argparse.Namespace) -> int:
         )
         if not args.force:
             print(
-                f"[ОШИБКА] Нельзя определить, что изменилось: {reason}.\n"
-                "   Без снимка удаления и конфликты не проверяются. Чтобы просто записать "
-                "файлы из контекста поверх проекта, добавьте --force.",
+                f"[ОШИБКА]: Невозможно определить изменения: {reason}\n"
+                "  Без снимка удаления и конфликты не проверяются. "
+                "Для записи файлов поверх проекта добавьте --force",
                 file=sys.stderr,
             )
             return EXIT_ERROR
         print(
-            f"[ВНИМАНИЕ] {reason.capitalize()}: файлы записываются поверх, удаления не применяются."
+            f"[ВНИМАНИЕ]: {reason.capitalize()}. "
+            "Файлы будут записаны поверх проекта; удаления не будут применены"
         )
 
     try:
         report, new_pending = sync_project(parsed, base_dir, mask_map, snapshot, remap)
     except UnsafePathError as error:
-        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        print(f"[ОШИБКА]: {error}", file=sys.stderr)
         return EXIT_ERROR
 
     mask_map.save()
@@ -124,30 +132,29 @@ def command_sync(args: argparse.Namespace) -> int:
         mark_synced(base_dir, parsed.context_id, parsed.base_id, remap)
 
     changed = len(report.created) + len(report.updated) + len(report.deleted)
-    print(
-        f"[OK] Применено из {context_path.name}: создано {len(report.created)}, "
-        f"изменено {len(report.updated)}, удалено {len(report.deleted)}, "
-        f"без изменений {report.unchanged}"
-    )
-    _print_paths("+", report.created)
-    _print_paths("~", report.updated)
-    _print_paths("-", report.deleted)
+    print(f"[ГОТОВО]: Изменения применены: {context_path.name}")
+    _print_paths("Создано", "+", report.created)
+    _print_paths("Изменено", "~", report.updated)
+    _print_paths("Удалено", "-", report.deleted)
+    print(f"  Без изменений: {report.unchanged}")
 
     if report.conflicts:
-        print(f"[ВНИМАНИЕ] Конфликты: {len(report.conflicts)} — эти файлы не тронуты:")
+        print(f"[ВНИМАНИЕ]: Конфликты синхронизации: {len(report.conflicts)}")
+        print("  Конфликтующие файлы не изменены:")
         for rel_path, reason in report.conflicts:
-            print(f"   ! {rel_path} — {reason}")
+            print(f"    ! {rel_path} — {reason}")
         if report.conflicts_dir is not None:
-            print(f"   Версии с другой машины сохранены в {report.conflicts_dir}")
+            print(f"  Версии с другой машины сохранены: {report.conflicts_dir}")
 
     if report.new_placeholders:
+        print(f"[ИНФО]: Новые плейсхолдеры с другой машины: {len(report.new_placeholders)}")
         print(
-            f"[i] Новые значения с другой машины: {len(report.new_placeholders)}. "
-            f"Впишите их в {CONFIG_DIR_NAME}/mask_map.json и выполните {PROJECT_NAME} -a:"
+            f"  Впишите их значения в {CONFIG_DIR_NAME}/mask_map.json "
+            f"и выполните: {PROJECT_NAME} -a"
         )
         for placeholder, (rel_path, line) in sorted(report.new_placeholders.items()):
-            print(f"   {placeholder}  {rel_path}:{line}")
+            print(f"    - {placeholder}: {rel_path}:{line}")
 
     if changed:
-        print("   Проверьте изменения: git diff")
+        print("[ИНФО]: Проверьте изменения: git diff")
     return EXIT_OK

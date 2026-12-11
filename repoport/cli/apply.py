@@ -42,8 +42,8 @@ def command_apply(args: argparse.Namespace) -> int:
     map_path = get_mask_map_path(base_dir)
     if not map_path.exists():
         print(
-            f"[ОШИБКА] Нет файла {map_path}. Он создаётся командой {PROJECT_NAME} -r "
-            "при восстановлении проекта из контекста.",
+            f"[ОШИБКА]: Карта маскирования не найдена: {map_path}\n"
+            f"  Она создаётся при восстановлении проекта: {PROJECT_NAME} -r <контекст>",
             file=sys.stderr,
         )
         return EXIT_ERROR
@@ -62,11 +62,11 @@ def command_apply(args: argparse.Namespace) -> int:
                 if path.is_file() and sha256_bytes(path.read_bytes()) == exported:
                     matched_files.add(rel_path)
     except (ConfigError, MaskMapFormatError, StateFormatError) as error:
-        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        print(f"[ОШИБКА]: {error}", file=sys.stderr)
         return EXIT_ERROR
 
     if not pending:
-        print("[i] Нет плейсхолдеров, ожидающих заполнения.")
+        print("[ИНФО]: Плейсхолдеры, ожидающие заполнения, не найдены")
         return EXIT_OK
 
     forced_files = restore_info.files if restore_info is not None else frozenset()
@@ -78,7 +78,7 @@ def command_apply(args: argparse.Namespace) -> int:
             pending,
         )
     except UndecodableFileError as error:
-        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        print(f"[ОШИБКА]: {error}", file=sys.stderr)
         return EXIT_ERROR
 
     save_pending(base_dir, pending - report.applied)
@@ -97,29 +97,27 @@ def command_apply(args: argparse.Namespace) -> int:
             save_snapshot(base_dir, sync_snapshot)
 
     if report.replacements:
-        print(
-            f"[OK] Подставлено значений: {report.replacements}, изменено файлов: {report.files_changed}"
-        )
+        print(f"[ГОТОВО]: Значения подставлены: {report.replacements}")
+        print(f"  Изменено файлов: {report.files_changed}")
     elif not report.unfilled and not report.unknown:
-        print("[i] Ожидающих плейсхолдеров в файлах проекта не найдено.")
+        print("[ИНФО]: Ожидающие плейсхолдеры в файлах проекта не найдены")
 
     if report.filled:
-        print(
-            f"[i] Заполнено из {map_path.name}: {len(report.applied)} — подставлены в файлах:"
-        )
+        print(f"[ИНФО]: Значения из {map_path.name} подставлены: {len(report.applied)}")
         for placeholder, rel_path in sorted(report.filled):
-            print(f"   {placeholder}  ({rel_path})")
+            print(f"    - {placeholder}: {rel_path}")
 
     if report.unfilled:
         print(
-            f"[i] Не заполнено в {map_path.name}: {len(report.unfilled)} — остались в файлах:"
+            f"[ВНИМАНИЕ]: Плейсхолдеры без значений в {map_path.name}: "
+            f"{len(report.unfilled)}"
         )
         for placeholder, rel_path in sorted(report.unfilled.items()):
-            print(f"   {placeholder}  ({rel_path})")
+            print(f"    - {placeholder}: {rel_path}")
 
     if report.unknown:
-        print(f"[ВНИМАНИЕ] Плейсхолдеров нет в {map_path.name}: {len(report.unknown)}:")
+        print(f"[ВНИМАНИЕ]: Плейсхолдеры отсутствуют в {map_path.name}: {len(report.unknown)}")
         for placeholder, rel_path in sorted(report.unknown.items()):
-            print(f"   {placeholder}  ({rel_path})")
+            print(f"    - {placeholder}: {rel_path}")
 
     return EXIT_OK

@@ -22,7 +22,7 @@ def _resolve_base_dir(base: str) -> Path | None:
     """
     base_dir = Path(base).expanduser().resolve()
     if not base_dir.is_dir():
-        print(f"[ОШИБКА] Директория {base_dir} не найдена.", file=sys.stderr)
+        print(f"[ОШИБКА]: Каталог не найден: {base_dir}", file=sys.stderr)
         return None
     return base_dir
 

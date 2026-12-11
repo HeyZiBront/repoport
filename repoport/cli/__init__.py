@@ -48,11 +48,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply is not None:
         modes.append("-a")
     if len(modes) > 1:
-        parser.error(f"{' и '.join(modes)} нельзя использовать вместе")
+        parser.error(f"Параметры {' и '.join(modes)} нельзя использовать вместе")
     if modes and args.command:
-        parser.error(f"{modes[0]} нельзя совмещать с командой {args.command}")
+        parser.error(
+            f"Параметр {modes[0]} нельзя использовать вместе с командой {args.command}"
+        )
     if (args.dest or args.force) and not (args.restore or args.sync):
-        parser.error("--dest и --force работают только вместе с -r или -s")
+        parser.error("Параметры --dest и --force используются только с -r или -s")
 
     if args.apply is not None:
         return command_apply(args)

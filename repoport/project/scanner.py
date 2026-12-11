@@ -221,23 +221,22 @@ def print_scan_summary(summary: ProjectScanSummary) -> None:
     Args:
         summary: результат предварительного сканирования.
     """
-    print("[i] Предварительная оценка проекта:")
-    print(f"   Файлов в контексте: {summary.total_files}")
-    print(f"   Суммарный размер: {format_size(summary.total_size_bytes)}")
+    print("[ИНФО]: Предварительная оценка проекта:")
+    print(f"  Файлов в контексте: {summary.total_files}")
+    print(f"  Суммарный размер: {format_size(summary.total_size_bytes)}")
 
     if summary.top_extensions:
-        print(f"   Топ {TOP_LIMIT} расширений по размеру:")
+        print("  Крупнейшие расширения по размеру:")
         for item in summary.top_extensions:
             print(
-                f"   - {item.extension}: {format_size(item.total_size_bytes)} "
-                f"({item.files_count} шт.)"
+                f"    - {item.extension}: {format_size(item.total_size_bytes)} "
+                f"({item.files_count})"
             )
 
     if summary.skipped_files:
-        joined = ", ".join(
-            f"{item.extension} ({item.files_count})" for item in summary.skipped_extensions
-        )
-        print(f"   Не входят в белый список [include]: {summary.skipped_files} шт. — {joined}")
+        print(f"  Не входят в белый список [include]: {summary.skipped_files}")
+        for item in summary.skipped_extensions:
+            print(f"    - {item.extension}: {item.files_count}")
 
 
 def print_size_hints(summary: ProjectScanSummary) -> None:
@@ -248,7 +247,10 @@ def print_size_hints(summary: ProjectScanSummary) -> None:
         summary: результат предварительного сканирования.
     """
     min_size = summary.total_size_bytes * HINT_MIN_SHARE
-    print(f"Что можно сделать в {CONFIG_DIR_NAME}/{CONFIG_FILE_NAME}:")
+    print(
+        f"[ИНФО]: Как уменьшить объём контекста в "
+        f"{CONFIG_DIR_NAME}/{CONFIG_FILE_NAME}:"
+    )
 
     directories = [
         item
@@ -256,11 +258,11 @@ def print_size_hints(summary: ProjectScanSummary) -> None:
         if item.name != ROOT_FILES and item.total_size_bytes >= min_size
     ]
     if directories:
-        print("  - исключить тяжёлые каталоги в [ignore].rules:")
+        print("  Исключите тяжёлые каталоги в [ignore].rules:")
         for item in directories:
             print(
-                f'      "{item.name}"  — {format_size(item.total_size_bytes)} '
-                f"({item.files_count} шт.)"
+                f'    - "{item.name}": {format_size(item.total_size_bytes)} '
+                f"({item.files_count})"
             )
 
     extensions = [
@@ -269,9 +271,12 @@ def print_size_hints(summary: ProjectScanSummary) -> None:
         if item.extension != NO_EXTENSION and item.total_size_bytes >= min_size
     ]
     if extensions:
-        print("  - убрать расширения из [include].extensions или исключить их в [ignore].rules:")
+        print(
+            "  Уберите расширения из [include].extensions "
+            "или исключите их в [ignore].rules:"
+        )
         for item in extensions:
             print(
-                f'      "*{item.extension}"  — {format_size(item.total_size_bytes)} '
-                f"({item.files_count} шт.)"
+                f'    - "*{item.extension}": {format_size(item.total_size_bytes)} '
+                f"({item.files_count})"
             )

@@ -137,13 +137,13 @@ def _run_init(base_dir: Path) -> None:
     """
     restored = (get_config_dir(base_dir) / "restore.json").exists()
     for created in init_project(base_dir, mask_enabled=not restored):
-        print(f"[i] Создан файл: {created}")
+        print(f"[ГОТОВО]: Файл создан: {created}")
 
     global_created = init_global()
     if global_created is not None:
-        print(f"[i] Создан глобальный конфиг: {global_created}")
+        print(f"[ГОТОВО]: Глобальный конфиг создан: {global_created}")
     else:
-        print(f"[i] Глобальный конфиг: {get_global_config_path()}")
+        print(f"[ИНФО]: Глобальный конфиг: {get_global_config_path()}")
 
 
 def command_init(args: argparse.Namespace) -> int:
@@ -247,16 +247,16 @@ def _print_masking_stats(
         mask_map_path: путь к файлу карты.
     """
     if stats.total == 0:
-        print("[i] Маскирование: совпадений не найдено.")
+        print("[ИНФО]: Маскирование: совпадений не найдено")
     else:
-        print(f"[i] Маскирование: {stats.total} замен.")
+        print(f"[ИНФО]: Выполнено замен при маскировании: {stats.total}")
         for kind, count in sorted(stats.replacements.items()):
-            print(f"   - {kind}: {count}")
+            print(f"    - {kind}: {count}")
 
     if pruned:
-        print(f"   Удалено неиспользуемых записей карты: {pruned}")
+        print(f"  Удалено неиспользуемых записей карты: {pruned}")
     if saved:
-        print(f"   Карта маскирования обновлена: {mask_map_path}")
+        print(f"  Карта маскирования обновлена: {mask_map_path}")
 
 
 def _write_context_bundle(output_dir: Path, bundle: ContextBundle) -> None:
@@ -287,14 +287,18 @@ def _print_bundle_sizes(bundle: ContextBundle) -> None:
     """Печатает суммарный и почастевой размеры без учёта manifest."""
     total_chars = sum(len(part.text) for part in bundle.parts)
     total_bytes = sum(len(part.text.encode("utf-8")) for part in bundle.parts)
-    print(f"   Размер контекста: {total_chars} символов, {total_bytes} байт (UTF-8)")
+    print(f"  Размер контекста: {total_chars} символов, {total_bytes} байт (UTF-8)")
+    print("  Размеры частей:")
     for part in bundle.parts:
         size_bytes = len(part.text.encode("utf-8"))
-        print(f"   {part.filename}: {len(part.text)} символов, {size_bytes} байт (UTF-8)")
+        print(
+            f"    - {part.filename}: {len(part.text)} символов, "
+            f"{size_bytes} байт (UTF-8)"
+        )
         if len(part.text) > bundle.max_chars:
             print(
-                f"[ВНИМАНИЕ] {part.filename}: {len(part.text)} символов, "
-                f"лимит {bundle.max_chars}"
+                f"[ВНИМАНИЕ]: Превышен лимит части {part.filename}: "
+                f"{len(part.text)} символов при лимите {bundle.max_chars}"
             )
 
 
@@ -323,9 +327,10 @@ def command_md(args: argparse.Namespace) -> int:
 
     if not get_project_config_path(base_dir).exists():
         _run_init(base_dir)
+        print("[ГОТОВО]: Проект настроен")
         print(
-            f"[OK] Проект настроен. Проверьте {CONFIG_DIR_NAME}/{CONFIG_FILE_NAME} и "
-            f"{CONFIG_DIR_NAME}/{PROMPT_FILE_NAME}, затем запустите {PROJECT_NAME} ещё раз."
+            f"[ИНФО]: Проверьте {CONFIG_DIR_NAME}/{CONFIG_FILE_NAME} и "
+            f"{CONFIG_DIR_NAME}/{PROMPT_FILE_NAME}, затем повторите запуск"
         )
         return EXIT_OK
 
@@ -334,16 +339,16 @@ def command_md(args: argparse.Namespace) -> int:
         if restore_info is not None:
             if not restore_info.base:
                 print(
-                    "[ОШИБКА] Невозможно создать diff: в сведениях о восстановлении "
-                    "отсутствует идентификатор базовой выгрузки.",
+                    "[ОШИБКА]: Невозможно создать diff: "
+                    "не указан идентификатор базовой выгрузки",
                     file=sys.stderr,
                 )
                 return EXIT_ERROR
             if not restore_info.files or not restore_info.hashes:
                 print(
-                    "[ОШИБКА] Невозможно создать diff: сведения о восстановлении не "
-                    "содержат согласованных базовых хешей. Повторите восстановление из "
-                    "исходного полного контекста текущей версией.",
+                    "[ОШИБКА]: Невозможно создать diff: "
+                    "базовые хеши отсутствуют или несогласованы\n"
+                    "  Повторите восстановление из исходного полного контекста текущей версией",
                     file=sys.stderr,
                 )
                 return EXIT_ERROR
@@ -355,14 +360,15 @@ def command_md(args: argparse.Namespace) -> int:
             else ""
         )
     except (ConfigError, PromptError, StateFormatError) as error:
-        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        print(f"[ОШИБКА]: {error}", file=sys.stderr)
         return EXIT_ERROR
 
     if (restore_info is None or args.prompt) and args.prompt in ("", DEFAULT_PROMPT_NAME) and not (
         get_config_dir(base_dir) / PROMPT_FILE_NAME
     ).exists():
         print(
-            f"[ВНИМАНИЕ] Файл {PROMPT_FILE_NAME} отсутствует — контекст будет без промпта."
+            f"[ВНИМАНИЕ]: Файл не найден: {PROMPT_FILE_NAME}. "
+            "Контекст будет создан без промпта"
         )
 
     forced_files = (
@@ -373,15 +379,16 @@ def command_md(args: argparse.Namespace) -> int:
     output_file = _resolve_output_path(base_dir, args.output, settings.context_split)
     if settings.context_split and output_file.resolve() == base_dir:
         print(
-            f"[ОШИБКА] Каталог комплекта {output_file} не должен совпадать "
-            f"с корнем проекта {base_dir}; укажите другой каталог.",
+            "[ОШИБКА]: Каталог комплекта не должен совпадать "
+            f"с корнем проекта: {output_file}\n"
+            "  Укажите другой каталог",
             file=sys.stderr,
         )
         return EXIT_ERROR
     if settings.context_split and output_file.is_file():
         print(
-            f"[ОШИБКА] Выходной путь {output_file} является файлом; "
-            "при context.split = true укажите каталог.",
+            "[ОШИБКА]: При context.split = true выходной путь должен быть каталогом: "
+            f"{output_file}",
             file=sys.stderr,
         )
         return EXIT_ERROR
@@ -394,27 +401,27 @@ def command_md(args: argparse.Namespace) -> int:
 
     if summary.total_size_bytes > SCAN_SIZE_WARNING_BYTES:
         print(
-            "[ОШИБКА] Генерация контекста остановлена: суммарный объём файлов "
-            "превышает допустимый порог.",
+            "[ОШИБКА]: Генерация остановлена: суммарный размер файлов "
+            "превышает допустимый порог",
             file=sys.stderr,
         )
         print_size_hints(summary)
-        print("После обновления настроек повторите запуск.")
+        print("  Обновите настройки и повторите запуск")
         return EXIT_ERROR
 
     try:
         mask_map = MaskMap.load(get_mask_map_path(base_dir))
     except MaskMapFormatError as error:
-        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        print(f"[ОШИБКА]: {error}", file=sys.stderr)
         return EXIT_ERROR
 
     try:
         snapshot = collect_project(base_dir, file_filter)
     except UndecodableFileError as error:
-        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        print(f"[ОШИБКА]: {error}", file=sys.stderr)
         print(
-            "Файл не читается как utf-8. Исключите его в [ignore].rules файла "
-            f"{CONFIG_DIR_NAME}/{CONFIG_FILE_NAME} или сохраните в utf-8 и повторите запуск.",
+            "  Исключите файл в [ignore].rules или сохраните его в UTF-8, "
+            "затем повторите запуск",
             file=sys.stderr,
         )
         return EXIT_ERROR
@@ -468,11 +475,12 @@ def command_md(args: argparse.Namespace) -> int:
             for placeholder in PLACEHOLDER_RE.findall(file.text)
             if placeholder in pending
         }
-        print("[i] Маскирование отключено ([mask].enabled = false).")
+        print("[ИНФО]: Маскирование отключено: [mask].enabled = false")
     if still_pending:
+        print(f"[ИНФО]: Плейсхолдеры без значений оставлены в файлах: {len(still_pending)}")
         print(
-            f"[i] Плейсхолдеров без значений в файлах: {len(still_pending)} — остаются как есть "
-            f"(при необходимости заполните {CONFIG_DIR_NAME}/mask_map.json и выполните {PROJECT_NAME} -a)."
+            f"  Заполните {CONFIG_DIR_NAME}/mask_map.json "
+            f"и выполните: {PROJECT_NAME} -a"
         )
 
     now = datetime.now()
@@ -517,7 +525,7 @@ def command_md(args: argparse.Namespace) -> int:
                     diff_snapshot, deleted_paths, prompt_header=prompt_header, meta=meta
                 )
     except ValueError as error:
-        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        print(f"[ОШИБКА]: {error}", file=sys.stderr)
         return EXIT_ERROR
 
     save_pending(base_dir, still_pending)
@@ -549,7 +557,7 @@ def command_md(args: argparse.Namespace) -> int:
             # отличался бы от собранного на macOS/Linux (newline= есть только с 3.10).
             output_file.write_bytes(content.encode("utf-8"))
     except (ContextFormatError, OSError) as error:
-        print(f"[ОШИБКА] {error}", file=sys.stderr)
+        print(f"[ОШИБКА]: {error}", file=sys.stderr)
         return EXIT_ERROR
 
     if settings.mask_enabled:
@@ -557,27 +565,24 @@ def command_md(args: argparse.Namespace) -> int:
 
     if bundle is not None:
         label = "Diff" if restore_info is not None else "Контекст"
-        print(f"[OK] {label} записан в {output_file} (частей: {len(bundle.parts)})")
-        print(f"   Идентификатор выгрузки: {context_id}")
+        print(f"[ГОТОВО]: {label} записан: {output_file}")
+        print(f"  Частей: {len(bundle.parts)}")
+        print(f"  Идентификатор выгрузки: {context_id}")
         if restore_info is not None:
-            print(
-                f"   Файлов с содержимым: {len(changed_paths)}, "
-                f"удалённых файлов: {len(deleted_paths)}"
-            )
+            print(f"  Файлов с содержимым: {len(changed_paths)}")
+            print(f"  Удалённых файлов: {len(deleted_paths)}")
         _print_bundle_sizes(bundle)
     else:
         if restore_info is None:
-            print(f"[OK] Контекст записан в {output_file}")
-            print(f"   Идентификатор выгрузки: {context_id}")
+            print(f"[ГОТОВО]: Контекст записан: {output_file}")
+            print(f"  Идентификатор выгрузки: {context_id}")
         else:
-            print(f"[OK] Diff записан в {output_file}")
-            print(f"   Идентификатор выгрузки: {context_id}")
-            print(
-                f"   Файлов с содержимым: {len(changed_paths)}, "
-                f"удалённых файлов: {len(deleted_paths)}"
-            )
+            print(f"[ГОТОВО]: Diff записан: {output_file}")
+            print(f"  Идентификатор выгрузки: {context_id}")
+            print(f"  Файлов с содержимым: {len(changed_paths)}")
+            print(f"  Удалённых файлов: {len(deleted_paths)}")
         print(
-            f"   Размер контекста: {len(content)} символов, "
+            f"  Размер контекста: {len(content)} символов, "
             f"{len(content.encode('utf-8'))} байт (UTF-8)"
         )
     return EXIT_OK

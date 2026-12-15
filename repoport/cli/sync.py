@@ -118,18 +118,21 @@ def command_sync(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     mask_map.save()
-    if parsed.base_id and snapshot is not None:
+    next_base_id = (
+        parsed.context_id if parsed.is_diff and snapshot is not None else parsed.base_id
+    )
+    if next_base_id and snapshot is not None:
         save_snapshot(
             base_dir,
             Snapshot(
-                context_id=parsed.base_id,
+                context_id=next_base_id,
                 files=report.snapshot_files,
                 counters=dict(snapshot.counters),
             ),
         )
     save_pending(base_dir, pending | new_pending)
     if parsed.context_id:
-        mark_synced(base_dir, parsed.context_id, parsed.base_id, remap)
+        mark_synced(base_dir, parsed.context_id, next_base_id, remap)
 
     changed = len(report.created) + len(report.updated) + len(report.deleted)
     print(f"[ГОТОВО]: Изменения применены: {context_path.name}")

@@ -66,8 +66,8 @@ HELP_EPILOG = f"""\
     Б: {PROJECT_NAME} -r ~/Downloads/context.md
          Восстановить проект, поработать с ним, затем:
     Б: {PROJECT_NAME}
-         Накопительный diff от состояния после -r: изменённые и новые файлы,
-         явный список удалений. Неупомянутые файлы на А не изменяются.
+         После подтверждения создаёт diff от предыдущей выгрузки Б: изменённые
+         и новые файлы, явный список удалений. Без изменений diff не создаётся.
          Новые значения по умолчанию не маскируются; включение: [mask].enabled = true.
          Передайте на А файл <проект>/{CONFIG_DIR_NAME}/context.md.
     А: {PROJECT_NAME} -s ~/Downloads/context.md
@@ -231,13 +231,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     md_parser = subparsers.add_parser(
         "md",
-        usage=f"{PROJECT_NAME} md [--base ПАПКА] [--output ФАЙЛ.md|КАТАЛОГ] [--prompt ИМЯ]",
+        usage=(
+            f"{PROJECT_NAME} md [--base ПАПКА] [--output ФАЙЛ.md|КАТАЛОГ] "
+            "[--prompt ИМЯ] [--yes]"
+        ),
         add_help=False,
         formatter_class=_HelpFormatter,
         help="Собрать полный контекст или diff в восстановленном проекте.",
         description=(
             "Собрать полный markdown-контекст в обычном проекте\n"
-            "или накопительный diff в восстановленном проекте.\n"
+            "или инкрементальный diff в восстановленном проекте.\n"
             "На первом запуске создаёт настройки и останавливается."
         ),
     )
@@ -268,6 +271,15 @@ def build_parser() -> argparse.ArgumentParser:
             f"{CONFIG_DIR_NAME}/prompts/. По умолчанию: {CONFIG_DIR_NAME}/prompt.md.\n"
             "В восстановленном проекте стандартный промпт не добавляется\n"
             "без явного --prompt."
+        ),
+    )
+    md_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help=(
+            "Создать diff без подтверждения. Используется только\n"
+            "в восстановленном проекте; на полный контекст не влияет."
         ),
     )
     _add_help_flag(md_parser)

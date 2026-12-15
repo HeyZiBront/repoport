@@ -240,7 +240,7 @@ def render_diff_markdown(
     include_tree: bool = True,
     include_deleted: bool = True,
 ) -> str:
-    """Формирует одиночный накопительный diff или часть без дерева."""
+    """Формирует одиночный diff или часть без дерева."""
     meta_header = f"{render_meta(_meta_with_library_version(meta))}\n\n" if meta else ""
     lines: list[str] = []
     if include_tree:

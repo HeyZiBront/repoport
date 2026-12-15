@@ -114,7 +114,7 @@ def latest_output(base: Path) -> Path:
 
 def run(base: Path) -> int:
     """Запускает команду md для тестового проекта."""
-    return main(["md", "--base", str(base)])
+    return main(["md", "--base", str(base), "--yes"])
 
 
 #: Строки, в которых значение после «→» обязано исчезнуть из текста.
@@ -476,10 +476,11 @@ def check_sync_cycle(tmp: Path) -> None:
     check(run(machine_b) == 0, "Б: второй diff создан в той же рабочей копии")
     ctx3 = latest_output(machine_b)
     ctx3_text = ctx3.read_text(encoding="utf-8")
-    check(f"base={context_id}" in ctx3_text, "Б: второй diff сохраняет исходный base")
-    check("### proj/app/new.py" in ctx3_text, "Б: второй diff сохраняет новый файл из первого набора операций")
-    check("### proj/app/conflict.py" in ctx3_text, "Б: второй diff сохраняет изменение конфликтного файла")
-    check("app/legacy.py" in ctx3_text and "app/del_conflict.py" in ctx3_text, "Б: второй diff сохраняет явные удаления")
+    first_diff_id = parse_context(ctx2_text).context_id
+    check(f"base={first_diff_id}" in ctx3_text, "Б: второй diff ссылается на первый diff")
+    check("### proj/app/new.py" not in ctx3_text, "Б: второй diff не повторяет новый файл из первого набора")
+    check("### proj/app/conflict.py" not in ctx3_text, "Б: второй diff не повторяет неизменённый конфликтный файл")
+    check("app/legacy.py" not in ctx3_text and "app/del_conflict.py" not in ctx3_text, "Б: второй diff не повторяет явные удаления")
     check(main(["-s", str(ctx3), "--dest", str(machine_a)]) == 0, "А: второй diff применён")
     settings = (machine_a / "app/settings.py").read_text(encoding="utf-8")
     check("TIMEOUT = 60" in settings, "второй diff применён к актуальному снимку")
@@ -505,8 +506,8 @@ def check_sync_cycle(tmp: Path) -> None:
     )
 
 
-def check_empty_diff_cycle(tmp: Path) -> None:
-    """Пустой diff на Б и его применение как no-op на А."""
+def check_no_changes_cycle(tmp: Path) -> None:
+    """Отсутствие изменений на Б не создаёт diff и не двигает baseline."""
     machine_a = tmp / "EA" / "proj"
     machine_b = tmp / "EB" / "proj"
     machine_a.mkdir(parents=True)
@@ -514,24 +515,16 @@ def check_empty_diff_cycle(tmp: Path) -> None:
     (machine_a / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
 
     run(machine_a)
-    check(run(machine_a) == 0, "Пустой diff: исходная выгрузка создана")
+    check(run(machine_a) == 0, "Без изменений: исходная выгрузка создана")
     ctx1 = latest_output(machine_a)
-    check(main(["-r", str(ctx1), "--dest", str(machine_b)]) == 0, "Пустой diff: проект восстановлен")
+    check(main(["-r", str(ctx1), "--dest", str(machine_b)]) == 0, "Без изменений: проект восстановлен")
     run(machine_b)
-    check(run(machine_b) == 0, "Пустой diff: генерация на Б успешна")
+    restore_path = machine_b / CONFIG_DIR_NAME / "restore.json"
+    before = restore_path.read_bytes()
+    check(run(machine_b) == 0, "Без изменений: команда на Б успешна")
 
-    empty_context = latest_output(machine_b)
-    parsed = parse_context(empty_context.read_text(encoding="utf-8"))
-    check(parsed.is_diff, "Пустой diff: режим diff записан в meta")
-    check(not parsed.files and not parsed.deleted_files, "Пустой diff: нет файловых операций и удалений")
-    check(not parsed.tree_files, "Пустой diff: дерево пустое")
-
-    (machine_a / "local.py").write_text("LOCAL = True\n", encoding="utf-8")
-    before = (machine_a / "app.py").read_bytes()
-    check(main(["-s", str(empty_context), "--dest", str(machine_a)]) == 0, "Пустой diff: no-op sync успешен")
-    check((machine_a / "app.py").read_bytes() == before, "Пустой diff: содержимое файла не изменено")
-    check((machine_a / "local.py").exists(), "Пустой diff: неупомянутый файл сохранён")
-    check(main(["-s", str(empty_context), "--dest", str(machine_a)]) == 1, "Пустой diff: повторный ID отклонён")
+    check(not find_outputs(machine_b), "Без изменений: diff не записан")
+    check(restore_path.read_bytes() == before, "Без изменений: baseline сохранён")
 
 
 def check_unmasked_sync_cycle(tmp: Path) -> None:
@@ -579,7 +572,8 @@ def check_unmasked_sync_cycle(tmp: Path) -> None:
     edit(machine_b / "app" / "settings.py", "TIMEOUT = 10", "TIMEOUT = 20")
     check(run(machine_b) == 0, "Без маскирования Б: второй diff создан")
     ctx3 = latest_output(machine_b)
-    check(f"base={context_id}" in ctx3.read_text(encoding="utf-8"), "второй diff сохраняет base")
+    second_base = parse_context(ctx2_text).context_id
+    check(f"base={second_base}" in ctx3.read_text(encoding="utf-8"), "второй diff ссылается на первый diff")
     check(main(["-s", str(ctx3), "--dest", str(machine_a)]) == 0, "Без маскирования Б: второй diff применён")
     settings = (machine_a / "app" / "settings.py").read_text(encoding="utf-8")
     check("TIMEOUT = 20" in settings, "второй незамаскированный diff обновил файл")
@@ -588,18 +582,20 @@ def check_unmasked_sync_cycle(tmp: Path) -> None:
     (machine_b / "app" / "settings.py").write_text(baseline_settings, encoding="utf-8")
     (machine_b / "app" / "temporary.py").unlink()
     check(run(machine_b) == 0, "Без маскирования Б: diff с обратными операциями создан")
-    edit(machine_b / "app" / "settings.py", "TIMEOUT = 5", "TIMEOUT = 5\nAFTER_SKIP = True")
+    ctx4 = latest_output(machine_b)
+    ctx4_text = ctx4.read_text(encoding="utf-8")
+    check("### proj/app/settings.py" in ctx4_text, "возврат исходного содержимого сохраняется в diff")
+    check("app/temporary.py" in ctx4_text, "удаление ранее созданного файла сохраняется в diff")
+    check(main(["-s", str(ctx4), "--dest", str(machine_a)]) == 0, "А: diff с обратными операциями применён")
+    edit(machine_b / "app" / "settings.py", "TIMEOUT = 5", "TIMEOUT = 5\nAFTER_REVERT = True")
     check(run(machine_b) == 0, "Без маскирования Б: следующий diff после обратных операций создан")
     ctx5 = latest_output(machine_b)
-    ctx5_text = ctx5.read_text(encoding="utf-8")
-    check("### proj/app/settings.py" in ctx5_text, "возврат baseline-содержимого сохраняется в diff")
-    check("app/temporary.py" in ctx5_text, "удаление ранее созданного файла сохраняется в diff")
-    check(main(["-s", str(ctx5), "--dest", str(machine_a)]) == 0, "А: промежуточный diff пропущен")
+    check(main(["-s", str(ctx5), "--dest", str(machine_a)]) == 0, "А: следующий diff применён последовательно")
     settings = (machine_a / "app" / "settings.py").read_text(encoding="utf-8")
-    check("TIMEOUT = 5\nAFTER_SKIP = True" in settings, "последний diff применил возврат и новую правку")
-    check('password = "real-secret"' in settings, "исходный секрет сохранён после пропуска diff")
-    check("API_URL" not in settings, "прежнее изменение отменено после пропуска diff")
-    check(not (machine_a / "app" / "temporary.py").exists(), "ранее созданный файл удалён после пропуска diff")
+    check("TIMEOUT = 5\nAFTER_REVERT = True" in settings, "последний diff применил новую правку после возврата")
+    check('password = "real-secret"' in settings, "исходный секрет сохранён после обратных операций")
+    check("API_URL" not in settings, "прежнее изменение отменено")
+    check(not (machine_a / "app" / "temporary.py").exists(), "ранее созданный файл удалён")
 
 
 def configure_partitioning(base: Path, max_chars: int) -> None:
@@ -625,7 +621,7 @@ def extract_file_section(text: str, rel_path: str) -> tuple[str, str]:
 
 
 def check_partitioned_sync_cycle(tmp: Path) -> None:
-    """Полный и накопительный комплектный цикл А → Б → А."""
+    """Полный и инкрементальный комплектный цикл А → Б → А."""
     machine_a = tmp / "PartsA" / "proj"
     files = {
         "AGENTS.md": b"# Agents\n",
@@ -682,7 +678,7 @@ def check_partitioned_sync_cycle(tmp: Path) -> None:
     (machine_b / "app/reverted.py").write_text("TEMPORARY\n", encoding="utf-8")
     (machine_b / "app/reverted.py").write_bytes(baseline_reverted)
     edit(machine_b / "app/conflict.py", "CONFLICT = 1", "CONFLICT = 2")
-    check(main(["md", "--base", str(machine_b), "--prompt", "default"]) == 0, "Комплект: changed/new/deleted/reverted diff создан")
+    check(main(["md", "--base", str(machine_b), "--prompt", "default", "--yes"]) == 0, "Комплект: changed/new/deleted/reverted diff создан")
 
     diff_manifest = latest_manifest(machine_b)
     diff_payload = json.loads(diff_manifest.read_text(encoding="utf-8"))
@@ -755,41 +751,43 @@ def check_partitioned_sync_cycle(tmp: Path) -> None:
     map_path.write_text(json.dumps(map_data, ensure_ascii=False, indent=2), encoding="utf-8")
     check(main(["-a", str(machine_a)]) == 0, "Комплект: -a после diff выполнен")
     check("https://new-from-b.example" in (machine_a / "app/changed.py").read_text(encoding="utf-8"), "Комплект: новое значение подставлено")
-    merged = json.loads((machine_a / CONFIG_DIR_NAME / "snapshots" / f"{full_id}.json").read_text(encoding="utf-8"))
+    merged = json.loads((machine_a / CONFIG_DIR_NAME / "snapshots" / f"{diff_payload['id']}.json").read_text(encoding="utf-8"))
     check("app/keep.py" in merged["files"] and "app/delete.py" not in merged["files"], "Комплект: merged snapshot сохраняет неупомянутые и удаляет deleted")
 
     edit(machine_b / "app/changed.py", 'VALUE = "new"', 'VALUE = "new2"')
-    check(run(machine_b) == 0, "Комплект: второй накопительный diff создан без restore")
+    check(run(machine_b) == 0, "Комплект: второй инкрементальный diff создан без restore")
     second_manifest = latest_manifest(machine_b)
     second_payload = json.loads(second_manifest.read_text(encoding="utf-8"))
     second_files = [path for part in second_payload["parts"] for path in part["files"]]
-    check(second_payload["base"] == full_id, "Комплект: второй diff сохраняет base")
-    check("app/new.py" in second_files and "app/conflict.py" in second_files, "Комплект: второй diff накапливает touched-операции")
-    check(second_payload["deleted"] == ["app/delete.py"], "Комплект: второй diff сохраняет удаления")
+    check(second_payload["base"] == diff_payload["id"], "Комплект: второй diff ссылается на первый diff")
+    check(set(second_files) == {"app/changed.py", "app/new.py"}, "Комплект: второй diff содержит только последующие правки")
+    check(second_payload["deleted"] == [], "Комплект: второй diff не повторяет удаления")
     check(main(["-s", str(second_manifest), "--dest", str(machine_a)]) == 0, "Комплект: второй diff применён")
     check('VALUE = "new2"' in (machine_a / "app/changed.py").read_text(encoding="utf-8"), "Комплект: второй diff обновил файл")
 
     (machine_b / "app/changed.py").write_bytes(baseline_changed)
     (machine_b / "app/new.py").unlink()
     (machine_b / "app/delete.py").write_bytes(baseline_deleted)
-    check(run(machine_b) == 0, "Комплект: промежуточный diff с обратными операциями создан")
-    edit(machine_b / "docs/unicode.md", "Привет", "Привет\nAFTER_SKIP")
-    check(run(machine_b) == 0, "Комплект: последний diff после пропуска создан")
+    check(run(machine_b) == 0, "Комплект: diff с обратными операциями создан")
+    reverse_manifest = latest_manifest(machine_b)
+    reverse_payload = json.loads(reverse_manifest.read_text(encoding="utf-8"))
+    reverse_files = [path for part in reverse_payload["parts"] for path in part["files"]]
+    check("app/changed.py" in reverse_files and "app/delete.py" in reverse_files, "Комплект: возврат baseline и восстановление удалённого остаются секциями")
+    check("app/new.py" in reverse_payload["deleted"], "Комплект: удаление ранее созданного файла сохранено")
+    check(main(["-s", str(reverse_manifest), "--dest", str(machine_a)]) == 0, "Комплект: diff с обратными операциями применён")
+    edit(machine_b / "docs/unicode.md", "Привет", "Привет\nAFTER_REVERT")
+    check(run(machine_b) == 0, "Комплект: последний diff после обратных операций создан")
     final_manifest = latest_manifest(machine_b)
-    final_payload = json.loads(final_manifest.read_text(encoding="utf-8"))
-    final_files = [path for part in final_payload["parts"] for path in part["files"]]
-    check("app/changed.py" in final_files and "app/delete.py" in final_files, "Комплект: возврат baseline и восстановление удалённого остаются секциями")
-    check("app/new.py" in final_payload["deleted"], "Комплект: удаление ранее созданного файла сохранено")
-    check(main(["-s", str(final_manifest), "--dest", str(machine_a)]) == 0, "Комплект: последний diff применён после пропуска промежуточного")
+    check(main(["-s", str(final_manifest), "--dest", str(machine_a)]) == 0, "Комплект: последний diff применён последовательно")
     check((machine_a / "app/changed.py").read_bytes() == files["app/changed.py"], "Комплект: возврат baseline-содержимого применён")
-    check(not (machine_a / "app/new.py").exists(), "Комплект: ранее созданный файл удалён после пропуска")
+    check(not (machine_a / "app/new.py").exists(), "Комплект: ранее созданный файл удалён")
     check((machine_a / "app/delete.py").read_bytes() == files["app/delete.py"], "Комплект: ранее удалённый baseline-файл восстановлен")
-    check("AFTER_SKIP" in (machine_a / "docs/unicode.md").read_text(encoding="utf-8"), "Комплект: последующая правка применена")
+    check("AFTER_REVERT" in (machine_a / "docs/unicode.md").read_text(encoding="utf-8"), "Комплект: последующая правка применена")
     check("CONFLICT = 3" in (machine_a / "app/conflict.py").read_text(encoding="utf-8"), "Комплект: разрешение конфликта сохранено")
 
 
-def check_partitioned_empty_diffs(tmp: Path) -> None:
-    """Пустой и deletion-only diff в одной комплектной части."""
+def check_partitioned_no_changes_and_deletion(tmp: Path) -> None:
+    """Отсутствие изменений и deletion-only diff в комплектном режиме."""
     machine_a = tmp / "EmptyPartsA" / "proj"
     machine_b = tmp / "EmptyPartsB" / "proj"
     (machine_a / "app").mkdir(parents=True)
@@ -802,15 +800,11 @@ def check_partitioned_empty_diffs(tmp: Path) -> None:
     run(machine_b)
     configure_partitioning(machine_b, 250)
 
-    check(run(machine_b) == 0, "Комплект empty: пустой diff создан")
-    empty_manifest = latest_manifest(machine_b)
-    empty_payload = json.loads(empty_manifest.read_text(encoding="utf-8"))
-    empty = load_context_source(empty_manifest)
-    check(len(empty_payload["parts"]) == 1 and empty_payload["parts"][0]["files"] == [], "Комплект empty: одна часть без секций")
-    check(not empty.files and not empty.deleted_files, "Комплект empty: нет операций")
-    before = (machine_a / "app/a.py").read_bytes()
-    check(main(["-s", str(empty_manifest), "--dest", str(machine_a)]) == 0, "Комплект empty: no-op sync успешен")
-    check((machine_a / "app/a.py").read_bytes() == before, "Комплект empty: файл не изменён")
+    restore_path = machine_b / CONFIG_DIR_NAME / "restore.json"
+    before = restore_path.read_bytes()
+    check(run(machine_b) == 0, "Комплект empty: отсутствие изменений обработано")
+    check(not (machine_b / CONFIG_DIR_NAME / "context" / "manifest.json").exists(), "Комплект empty: diff не записан")
+    check(restore_path.read_bytes() == before, "Комплект empty: baseline сохранён")
 
     (machine_b / "app/a.py").unlink()
     check(run(machine_b) == 0, "Комплект deletion-only: diff создан")
@@ -1109,14 +1103,14 @@ def main_test() -> int:
     print("\n[12a] Последовательные diff без маскирования на Б")
     check_unmasked_sync_cycle(tmp)
 
-    print("\n[12b] Пустой diff и no-op sync")
-    check_empty_diff_cycle(tmp)
+    print("\n[12b] Отсутствие изменений на Б")
+    check_no_changes_cycle(tmp)
 
     print("\n[12c] Комплектные full/diff А → Б → А")
     check_partitioned_sync_cycle(tmp)
 
-    print("\n[12d] Комплектные empty/deletion-only diff")
-    check_partitioned_empty_diffs(tmp)
+    print("\n[12d] Комплектные no-changes/deletion-only diff")
+    check_partitioned_no_changes_and_deletion(tmp)
 
     print("\n[13] ФИО: маскирование, восстановление и перенос")
     check_persons_cycle(tmp)

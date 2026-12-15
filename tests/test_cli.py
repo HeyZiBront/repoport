@@ -18,7 +18,12 @@ from repoport.cli import main  # noqa: E402
 from repoport.cli.parser import _normalize_argv, build_parser  # noqa: E402
 from repoport.context.parser import parse_context  # noqa: E402
 from repoport.project.config import GLOBAL_CONFIG_DIR_ENV  # noqa: E402
-from repoport.transfer.state import RestoreInfo, save_restore_info, sha256_text  # noqa: E402
+from repoport.transfer.state import (  # noqa: E402
+    RestoreInfo,
+    load_restore_info,
+    save_restore_info,
+    sha256_text,
+)
 
 
 class CliEncodingTest(unittest.TestCase):
@@ -153,7 +158,7 @@ class CliApplyOutputTest(unittest.TestCase):
 
 
 class CliDiffTest(unittest.TestCase):
-    """Проверки генерации накопительного diff через CLI."""
+    """Проверки генерации инкрементального diff через CLI."""
 
     def _create_restored_project(
         self, root: Path, files: dict[str, str] | None = None, base: str = "base456"
@@ -225,11 +230,12 @@ class CliDiffTest(unittest.TestCase):
             base_dir = self._create_restored_project(root)
             prompt_path = base_dir / CONFIG_DIR_NAME / "prompt.md"
             prompt_path.write_text("СТАНДАРТНЫЙ ПРОМПТ\n", encoding="utf-8")
+            (base_dir / "a.py").write_text("changed\n", encoding="utf-8")
             stdout = StringIO()
             with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(root / "global")}):
                 with patch("repoport.cli.generate.load_prompt_header") as load_prompt:
                     with redirect_stdout(stdout):
-                        result = main(["md", "--base", str(base_dir)])
+                        result = main(["md", "--base", str(base_dir), "--yes"])
 
             load_prompt.assert_not_called()
             self.assertEqual(result, 0)
@@ -246,10 +252,11 @@ class CliDiffTest(unittest.TestCase):
             (base_dir / CONFIG_DIR_NAME / "prompt.md").write_text(
                 "ЯВНЫЙ ПРОМПТ\n", encoding="utf-8"
             )
+            (base_dir / "a.py").write_text("changed\n", encoding="utf-8")
             with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(root / "global")}):
                 with redirect_stdout(StringIO()):
                     result = main(
-                        ["md", "--base", str(base_dir), "--prompt", "default"]
+                        ["md", "--base", str(base_dir), "--prompt", "default", "--yes"]
                     )
 
             self.assertEqual(result, 0)
@@ -270,7 +277,7 @@ class CliDiffTest(unittest.TestCase):
             stdout = StringIO()
             with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(root / "global")}):
                 with redirect_stdout(stdout):
-                    result = main(["md", "--base", str(base_dir)])
+                    result = main(["md", "--base", str(base_dir), "--yes"])
 
             self.assertEqual(result, 0)
             self.assertIn("[ГОТОВО]: Diff записан: ", stdout.getvalue())
@@ -282,17 +289,85 @@ class CliDiffTest(unittest.TestCase):
                 stdout.getvalue(),
             )
 
-    def test_empty_diff_output_contains_zero_counts(self) -> None:
+    def test_no_changes_do_not_write_diff_or_advance_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             base_dir = self._create_restored_project(root)
+            before = load_restore_info(base_dir)
             stdout = StringIO()
             with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(root / "global")}):
-                with redirect_stdout(stdout):
-                    result = main(["md", "--base", str(base_dir)])
+                with patch("builtins.input") as confirm:
+                    with redirect_stdout(stdout):
+                        result = main(["md", "--base", str(base_dir)])
 
             self.assertEqual(result, 0)
-            self.assertIn("Файлов с содержимым: 0\n  Удалённых файлов: 0", stdout.getvalue())
+            confirm.assert_not_called()
+            self.assertIn("[ИНФО]: Изменений нет: diff не создан", stdout.getvalue())
+            self.assertFalse((base_dir / CONFIG_DIR_NAME / "context.md").exists())
+            self.assertEqual(load_restore_info(base_dir), before)
+
+    def test_declined_diff_preserves_output_and_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_dir = self._create_restored_project(root)
+            (base_dir / "a.py").write_text("changed\n", encoding="utf-8")
+            output = base_dir / CONFIG_DIR_NAME / "context.md"
+            output.write_bytes(b"previous\n")
+            before = load_restore_info(base_dir)
+            stdout = StringIO()
+            with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(root / "global")}):
+                with patch("builtins.input", return_value="n") as confirm:
+                    with redirect_stdout(stdout):
+                        result = main(["md", "--base", str(base_dir)])
+
+            self.assertEqual(result, 0)
+            confirm.assert_called_once_with("Сгенерировать diff? [y/n]: ")
+            self.assertIn("[ИНФО]: Генерация diff отменена", stdout.getvalue())
+            self.assertEqual(output.read_bytes(), b"previous\n")
+            self.assertEqual(load_restore_info(base_dir), before)
+
+    def test_write_error_does_not_advance_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_dir = self._create_restored_project(root)
+            (base_dir / "a.py").write_text("changed\n", encoding="utf-8")
+            before = load_restore_info(base_dir)
+            with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(root / "global")}):
+                with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                    result = main(
+                        [
+                            "md",
+                            "--base",
+                            str(base_dir),
+                            "--yes",
+                            "--output",
+                            str(base_dir / CONFIG_DIR_NAME),
+                        ]
+                    )
+
+            self.assertEqual(result, 1)
+            self.assertEqual(load_restore_info(base_dir), before)
+
+    def test_confirmed_diff_advances_base_to_diff_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_dir = self._create_restored_project(root)
+            (base_dir / "a.py").write_text("changed\n", encoding="utf-8")
+            with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(root / "global")}):
+                with patch("builtins.input", return_value="y"):
+                    with redirect_stdout(StringIO()):
+                        result = main(["md", "--base", str(base_dir)])
+
+            output = base_dir / CONFIG_DIR_NAME / "context.md"
+            parsed = parse_context(output.read_text(encoding="utf-8"))
+            info = load_restore_info(base_dir)
+            self.assertEqual(result, 0)
+            self.assertIsNotNone(info)
+            assert info is not None
+            self.assertEqual(info.base, parsed.context_id)
+            self.assertEqual(info.files, frozenset({"a.py"}))
+            self.assertEqual(info.hashes, {"a.py": sha256_text("changed\n")})
+            self.assertEqual(info.touched_files, frozenset())
 
     def test_full_output_contains_actual_character_and_byte_size(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -370,7 +445,8 @@ class CliDiffTest(unittest.TestCase):
         self.assertIn("только из полного файла контекста", help_text)
         self.assertIn("manifest.json", help_text)
         self.assertIn("отдельные части", help_text)
-        self.assertIn("накопительный diff", md_help)
+        self.assertIn("инкрементальный diff", md_help)
+        self.assertIn("--yes", md_help)
         self.assertIn("без явного --prompt", md_help)
         self.assertIn("КАТАЛОГ", md_help)
         self.assertIn("[context].split = true", md_help)
@@ -443,7 +519,7 @@ class CliContextPartsTest(unittest.TestCase):
         stderr = StringIO()
         with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(base_dir.parent / "global")}):
             with redirect_stdout(stdout), redirect_stderr(stderr):
-                result = main(["md", "--base", str(base_dir), *args])
+                result = main(["md", "--base", str(base_dir), "--yes", *args])
         return result, stdout.getvalue(), stderr.getvalue()
 
     def test_bundle_sizes_match_sum_and_exclude_manifest(self) -> None:

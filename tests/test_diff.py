@@ -1,4 +1,4 @@
-"""Тесты накопительного diff восстановленного проекта."""
+"""Тесты инкрементального diff восстановленного проекта."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def empty_mask_map(base_dir: Path) -> MaskMap:
 
 
 class DiffFormatTest(unittest.TestCase):
-    """Проверки формата и разбора накопительного diff."""
+    """Проверки формата и разбора инкрементального diff."""
 
     def test_full_context_has_no_diff_fields(self) -> None:
         parsed = parse_context(render_markdown(single_file_snapshot(), meta={"id": "abc123"}))
@@ -350,7 +350,7 @@ class RestoreHashesTest(unittest.TestCase):
 
 
 class DiffOperationsTest(unittest.TestCase):
-    """Проверки операций и идентификатора накопительного diff."""
+    """Проверки операций и идентификатора инкрементального diff."""
 
     def _restore_machines(
         self, root: Path, files: dict[str, str]
@@ -380,7 +380,7 @@ class DiffOperationsTest(unittest.TestCase):
         root = machine_b.parents[1]
         with patch.dict("os.environ", {GLOBAL_CONFIG_DIR_ENV: str(root / "global")}):
             with redirect_stdout(StringIO()):
-                self.assertEqual(main(["md", "--base", str(machine_b)]), 0)
+                self.assertEqual(main(["md", "--base", str(machine_b), "--yes"]), 0)
         return machine_b / CONFIG_DIR_NAME / "context.md"
 
     def _sync(self, machine_a: Path, context_path: Path) -> None:
@@ -415,8 +415,8 @@ class DiffOperationsTest(unittest.TestCase):
                     (machine_b / "deleted.py").unlink()
                     (machine_b / "reverted.py").write_text("temporary\n", encoding="utf-8")
                     (machine_b / "reverted.py").write_text("same\n", encoding="utf-8")
-                    main(["md", "--base", str(machine_b)])
-                    main(["md", "--base", str(machine_b)])
+                    main(["md", "--base", str(machine_b), "--yes"])
+                    main(["md", "--base", str(machine_b), "--yes"])
 
             parsed = parse_context(
                 (machine_b / CONFIG_DIR_NAME / "context.md").read_text(encoding="utf-8")
@@ -437,6 +437,11 @@ class DiffOperationsTest(unittest.TestCase):
             (machine_b / "a.py").write_text("CHANGED\n", encoding="utf-8")
             (machine_b / "new.py").write_text("NEW\n", encoding="utf-8")
             first = self._generate_diff(machine_b)
+            first_parsed = parse_context(first.read_text(encoding="utf-8"))
+            first_info = load_restore_info(machine_b)
+            assert first_info is not None
+            self.assertEqual(first_info.base, first_parsed.context_id)
+            self.assertEqual(first_info.touched_files, frozenset())
             self._sync(machine_a, first)
 
             (machine_b / "a.py").write_text("ORIGINAL\n", encoding="utf-8")
@@ -445,19 +450,31 @@ class DiffOperationsTest(unittest.TestCase):
             parsed = parse_context(second.read_text(encoding="utf-8"))
 
             files = {file.rel_path: file.text for file in parsed.files}
+            self.assertEqual(parsed.base_id, first_parsed.context_id)
             self.assertEqual(files.get("a.py"), "ORIGINAL\n")
             self.assertIn("new.py", parsed.deleted_files)
             self.assertNotIn("keep.py", files)
             info = load_restore_info(machine_b)
             assert info is not None
-            self.assertEqual(info.touched_files, frozenset({"a.py", "new.py"}))
+            self.assertEqual(info.base, parsed.context_id)
+            self.assertEqual(info.touched_files, frozenset())
             self._sync(machine_a, second)
             self.assertEqual(
                 (machine_a / "a.py").read_text(encoding="utf-8"), "ORIGINAL\n"
             )
             self.assertFalse((machine_a / "new.py").exists())
 
-    def test_touched_paths_survive_skip_of_intermediate_diff(self) -> None:
+            (machine_b / "a.py").write_text("CHANGED\n", encoding="utf-8")
+            third = self._generate_diff(machine_b)
+            third_parsed = parse_context(third.read_text(encoding="utf-8"))
+            self.assertEqual(third_parsed.base_id, parsed.context_id)
+            self.assertNotEqual(third_parsed.context_id, first_parsed.context_id)
+            self._sync(machine_a, third)
+            self.assertEqual(
+                (machine_a / "a.py").read_text(encoding="utf-8"), "CHANGED\n"
+            )
+
+    def test_second_diff_contains_only_new_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             machine_a, machine_b = self._restore_machines(
                 Path(tmp),
@@ -466,24 +483,24 @@ class DiffOperationsTest(unittest.TestCase):
             (machine_b / "a.py").write_text("CHANGED\n", encoding="utf-8")
             (machine_b / "new.py").write_text("NEW\n", encoding="utf-8")
             first = self._generate_diff(machine_b)
+            first_parsed = parse_context(first.read_text(encoding="utf-8"))
             self._sync(machine_a, first)
 
-            (machine_b / "a.py").write_text("ORIGINAL\n", encoding="utf-8")
-            (machine_b / "new.py").unlink()
-            self._generate_diff(machine_b)
             (machine_b / "other.py").write_text("CHANGED OTHER\n", encoding="utf-8")
-            third = self._generate_diff(machine_b)
-            parsed = parse_context(third.read_text(encoding="utf-8"))
+            second = self._generate_diff(machine_b)
+            parsed = parse_context(second.read_text(encoding="utf-8"))
 
             files = {file.rel_path: file.text for file in parsed.files}
-            self.assertEqual(files.get("a.py"), "ORIGINAL\n")
-            self.assertEqual(files.get("other.py"), "CHANGED OTHER\n")
-            self.assertIn("new.py", parsed.deleted_files)
-            self._sync(machine_a, third)
+            self.assertEqual(parsed.base_id, first_parsed.context_id)
+            self.assertEqual(files, {"other.py": "CHANGED OTHER\n"})
+            self.assertEqual(parsed.deleted_files, frozenset())
+            self._sync(machine_a, second)
             self.assertEqual(
-                (machine_a / "a.py").read_text(encoding="utf-8"), "ORIGINAL\n"
+                (machine_a / "a.py").read_text(encoding="utf-8"), "CHANGED\n"
             )
-            self.assertFalse((machine_a / "new.py").exists())
+            self.assertEqual(
+                (machine_a / "new.py").read_text(encoding="utf-8"), "NEW\n"
+            )
             self.assertEqual(
                 (machine_a / "other.py").read_text(encoding="utf-8"),
                 "CHANGED OTHER\n",
@@ -512,7 +529,7 @@ class DiffOperationsTest(unittest.TestCase):
                 "ORIGINAL\n",
             )
 
-    def test_split_false_preserves_diff_id_operations_and_touched(self) -> None:
+    def test_no_changes_preserve_diff_and_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             machine_a, machine_b = self._restore_machines(root, {"a.py": "ORIGINAL\n"})
@@ -541,9 +558,11 @@ class DiffOperationsTest(unittest.TestCase):
             self.assertIsNotNone(first_info)
             self.assertIsNotNone(second_info)
             assert first_info is not None and second_info is not None
-            self.assertEqual(second_info.touched_files, first_info.touched_files)
+            self.assertEqual(second_info, first_info)
+            self.assertEqual(first_info.base, parse_context(first_text).context_id)
+            self.assertEqual(first_info.touched_files, frozenset())
 
-    def test_single_and_bundle_diff_have_same_operations_id_and_touched(self) -> None:
+    def test_single_and_bundle_diff_have_same_operations_id_and_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             single_a, single_b = self._restore_machines(
@@ -585,8 +604,8 @@ class DiffOperationsTest(unittest.TestCase):
 
             self._sync(single_a, single_path)
             self._sync(bundle_a, bundle_path)
-            single_snapshot = load_snapshot(single_a, single.base_id)
-            bundle_snapshot = load_snapshot(bundle_a, bundle.base_id)
+            single_snapshot = load_snapshot(single_a, single.context_id)
+            bundle_snapshot = load_snapshot(bundle_a, bundle.context_id)
             self.assertIsNotNone(single_snapshot)
             self.assertIsNotNone(bundle_snapshot)
             assert single_snapshot is not None and bundle_snapshot is not None

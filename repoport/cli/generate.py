@@ -310,9 +310,34 @@ def _print_bundle_sizes(bundle: ContextBundle) -> None:
             )
 
 
+def _confirm_diff_generation(assume_yes: bool) -> bool:
+    """
+    Запрашивает подтверждение генерации diff.
+
+    Args:
+        assume_yes: пропустить вопрос при наличии ``--yes``.
+
+    Returns:
+        bool: ``True``, если генерацию нужно продолжить.
+    """
+    if assume_yes:
+        return True
+    while True:
+        try:
+            answer = input("Сгенерировать diff? [y/n]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+        print("[ИНФО]: Введите y или n.")
+
+
 def command_md(args: argparse.Namespace) -> int:
     """
-    Выполняет команду ``md``: собирает полный контекст или накопительный diff.
+    Выполняет команду ``md``: собирает полный контекст или инкрементальный diff.
 
     Порядок работы:
     - проверяет базовую директорию
@@ -320,8 +345,9 @@ def command_md(args: argparse.Namespace) -> int:
     - загружает настройки (проект + глобальный конфиг) и проверяет baseline на Б
     - выполняет предварительное сканирование и проверяет объём
     - собирает снимок проекта и при включённом маскировании скрывает данные
-    - на А записывает полный контекст, на Б — diff от baseline после ``-r``
+    - на А записывает полный контекст, на Б — diff от предыдущей выгрузки Б
     - при включённом маскировании обновляет карту, затем записывает результат
+    - после записи diff переносит baseline Б на его идентификатор и состояние
 
     Args:
         args: разобранные аргументы командной строки.
@@ -352,7 +378,7 @@ def command_md(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return EXIT_ERROR
-            if not restore_info.files or not restore_info.hashes:
+            if restore_info.files and not restore_info.hashes:
                 print(
                     "[ОШИБКА]: Невозможно создать diff: "
                     "базовые хеши отсутствуют или несогласованы\n"
@@ -448,11 +474,17 @@ def command_md(args: argparse.Namespace) -> int:
             for path in candidate_paths
             if restore_info.hashes.get(path) != current_hashes.get(path)
         )
-        # Touched-пути сохраняются до нового restore: их актуальные операции
-        # компенсируют любой ранее применённый diff, даже при пропуске промежуточных.
+        # Старые touched-пути учитываются один раз при переходе с накопительного
+        # формата; после успешной генерации baseline становится текущим состоянием.
         touched_paths = restore_info.touched_files | diverged_paths
         changed_paths = frozenset(current_paths & touched_paths)
         deleted_paths = touched_paths - current_paths
+        if not touched_paths:
+            print("[ИНФО]: Изменений нет: diff не создан")
+            return EXIT_OK
+        if not _confirm_diff_generation(args.yes):
+            print("[ИНФО]: Генерация diff отменена")
+            return EXIT_OK
 
     if settings.mask_enabled:
         person_rule = compile_person_rule(
@@ -545,17 +577,6 @@ def command_md(args: argparse.Namespace) -> int:
             counters=dict(mask_map.counters),
         ),
     )
-    if restore_info is not None:
-        save_restore_info(
-            base_dir,
-            RestoreInfo(
-                base=restore_info.base,
-                files=restore_info.files,
-                hashes=restore_info.hashes,
-                touched_files=touched_paths,
-            ),
-        )
-
     try:
         if bundle is not None:
             _write_context_bundle(output_file, bundle)
@@ -567,6 +588,16 @@ def command_md(args: argparse.Namespace) -> int:
     except (ContextFormatError, OSError) as error:
         print(f"[ОШИБКА]: {error}", file=sys.stderr)
         return EXIT_ERROR
+
+    if restore_info is not None:
+        save_restore_info(
+            base_dir,
+            RestoreInfo(
+                base=context_id,
+                files=frozenset(current_hashes),
+                hashes=current_hashes,
+            ),
+        )
 
     if settings.mask_enabled:
         _print_masking_stats(stats, pruned, saved, mask_map.path)

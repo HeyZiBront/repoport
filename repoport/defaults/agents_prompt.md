@@ -61,3 +61,65 @@ The project may have been restored using {{PROJECT_TITLE}} and may contain place
 - If original values are required, ask the user to fill the local map and run `{{PROJECT_NAME}} -a` themselves instead of exposing the values to the agent.
 - If unfilled placeholders interfere with implementation, execution, tests, or validation, report the limitation instead of inventing values.
 - Avoid unnecessarily exposing placeholder-containing project data in logs, reports, or external services.
+
+## Task Analysis and Approval
+
+Before modifying project files, analyze the request and propose an implementation approach. Do not start implementation until the user explicitly approves the proposed approach.
+
+### 1. Choose the appropriate analysis depth
+
+Match the amount of analysis and documentation to the actual scope of the task.
+
+**Small, localized changes** — for example, adding a field to an existing data flow, changing a mapping, adjusting a condition, or fixing a local bug:
+
+- Inspect the directly relevant code and its dependencies.
+- Identify the exact behavior to change and the expected result.
+- Consider compatibility and relevant edge cases.
+- Briefly describe the proposed changes and affected files, if known.
+- Do not create a formal specification, artificial FR/NFR sections, multiple implementation stages, or architectural alternatives unless they provide concrete value.
+
+**Medium-sized changes** — changes involving multiple modules or interactions between components:
+
+- Inspect the affected components and trace relevant data and control flows.
+- Describe the proposed behavior and component interactions.
+- Identify material edge cases, compatibility concerns, and risks.
+- Provide a concise implementation plan.
+
+**Large or architectural changes** — new subsystems, architectural changes, public interface changes, or complex integrations:
+
+- Perform a broader analysis of the affected architecture.
+- Document functional requirements and acceptance criteria.
+- Describe relevant component interactions, data flows, compatibility, migration, and non-functional requirements.
+- Include implementation stages and significant risks where useful.
+- Create a separate specification when it will serve as a useful implementation artifact.
+
+Do not increase the level of formality just to make the analysis look comprehensive. For a small task, a concise proposal in the conversation is sufficient.
+
+### 2. Ask about tests explicitly
+
+Before implementation, ask the user whether new tests should be added or existing tests should be updated for this task.
+
+Do not assume that every small change requires new tests. Follow the user's decision about adding or modifying tests.
+
+This does not override the existing `Validation` section: after implementation, continue to run relevant existing project checks as required there. Do not claim that behavior is verified if the relevant checks were not completed.
+
+### 3. Approval gate
+
+Before editing files, provide a concise proposal containing:
+
+- Your understanding of the requested behavior.
+- The relevant code locations and affected files, where identified.
+- The recommended implementation approach.
+- Important compatibility concerns, edge cases, and risks.
+- Whether new or updated tests are proposed, and the user's decision about them.
+
+Wait for the user's explicit approval before modifying project files.
+
+If the user requests changes to the proposed approach, revise the proposal and obtain approval for the revised approach. If repository inspection reveals a material contradiction or an unexpected scope increase, stop and discuss it before proceeding.
+
+### 4. Keep implementation within the approved scope
+
+- Implement only the approved approach and requested behavior.
+- Do not perform unrelated refactoring or expand the task independently.
+- If the task turns out to be materially more complex than initially expected, explain why and obtain approval for the expanded scope.
+- Continue to follow all other instructions in this `AGENTS.md`, especially `General`, `Project Changes`, `Python Projects`, `Validation`, and `Masked Values and {{PROJECT_TITLE}}`.
